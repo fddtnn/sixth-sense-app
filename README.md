@@ -8,6 +8,8 @@ UI style follows the Dribbble shot **“Hearing Support Tech Product App” by t
 (https://dribbble.com/shots/20058624-Hearing-Support-Tech-Product-App): black screens, lime + purple,
 Left/Right earbud pills, round mode buttons, bottom bar with a lime active circle.
 
+**Live:** https://fddtnn.github.io/sixth-sense-app/ (https, so the camera works on phones)
+
 ## Run it
 ```
 npm install
@@ -15,8 +17,17 @@ npm run dev        # http://localhost:5173
 npm run build      # static site in dist/
 ```
 On a computer it shows inside a phone frame; on a phone it fills the screen.
-The camera only works on `localhost` or over **https** (browser rule), so to use it on a phone,
-host `dist/` on an https site (GitHub Pages, Netlify…).
+The camera only works on `localhost` or over **https** (browser rule).
+
+## Update the live site
+The site is the `gh-pages` branch of this repo (GitHub Pages). After changing the app:
+```
+npm run build
+cd dist
+git init -b gh-pages; git add -A; git commit -m "Deploy"
+git push -f https://github.com/fddtnn/sixth-sense-app.git gh-pages
+```
+Then delete `dist/.git`. `vite.config.js` uses `base: './'` so the build works under `/sixth-sense-app/`.
 
 ## Screens (all from the prompt)
 1. **Welcome**: “A solution for a better and more inclusive community.”
