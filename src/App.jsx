@@ -1,0 +1,610 @@
+import { useEffect, useRef, useState, useCallback } from "react";
+import {
+  Ear, Eye, Hand, ShieldAlert, Camera, Volume2, Sparkles, ChevronRight, ChevronLeft, Check,
+  Radio, MessageCircle, Settings as Cog, Bluetooth, Send, MapPin, Smartphone, Info, X,
+} from "lucide-react";
+import {
+  TAGLINE, REQUIREMENT, WHO_FOR, HOW, MODES, SOS, ABOUT, CONCLUSION,
+} from "./content.js";
+import { DEMO_EVENTS, chatReply } from "./demo.js";
+import {
+  useSettings, useEarbuds, useCamera, askCameraPermission, speak, stopSpeaking,
+  useShake, askMotionPermission, getLocation,
+} from "./device.js";
+
+const MODE_ICON = { 1: Ear, 2: Eye, 3: Hand };
+
+/* ============================================================ shell */
+export default function App() {
+  const [s, update, reset] = useSettings();
+  const earbuds = useEarbuds(s.demoEarbuds);
+  const [stage, setStage] = useState(s.onboarded && s.mode ? "app" : "welcome");
+  return (
+    <div className="stage">
+      <div className="phone">
+        <StatusBar />
+        {stage === "welcome" && <Welcome onNext={() => setStage("who")} />}
+        {stage === "who" && <Who onBack={() => setStage("welcome")} onNext={() => setStage("how")} />}
+        {stage === "how" && <How onBack={() => setStage("who")} onNext={() => setStage("pair")} />}
+        {stage === "pair" && (
+          <Pair earbuds={earbuds} s={s} update={update}
+            onBack={() => setStage("how")} onNext={() => setStage("permissions")} />
+        )}
+        {stage === "permissions" && <Permissions onBack={() => setStage("pair")} onNext={() => setStage("mode")} />}
+        {stage === "mode" && (
+          <ModePick value={s.mode} onBack={() => setStage("permissions")}
+            onPick={(m) => { update({ mode: m, onboarded: true }); setStage("app"); }} />
+        )}
+        {stage === "app" && <Main s={s} update={update} earbuds={earbuds}
+          onRestart={() => { reset(); setStage("welcome"); }} />}
+      </div>
+      <aside className="credit">
+        6th Sense · prototype · UI style based on “Hearing Support Tech Product App” by tubik (Dribbble)
+      </aside>
+    </div>
+  );
+}
+
+function StatusBar() {
+  const [t, setT] = useState(() => new Date());
+  useEffect(() => { const i = setInterval(() => setT(new Date()), 30000); return () => clearInterval(i); }, []);
+  return (
+    <div className="statusbar" aria-hidden="true">
+      <span>{t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}</span>
+      <span className="sb-icons"><i /><i /><i /><b /></span>
+    </div>
+  );
+}
+
+function TopBar({ title, onBack, right }) {
+  return (
+    <div className="topbar">
+      {onBack ? <button className="icon-btn" onClick={onBack} aria-label="Back"><ChevronLeft size={20} /></button> : <span className="icon-btn ghost" />}
+      <h2>{title}</h2>
+      {right || <span className="icon-btn ghost" />}
+    </div>
+  );
+}
+
+function Dots({ n, i }) {
+  return <div className="dots">{Array.from({ length: n }, (_, k) => <span key={k} className={k === i ? "on" : ""} />)}</div>;
+}
+
+/* ============================================================ onboarding */
+function Welcome({ onNext }) {
+  return (
+    <div className="screen welcome">
+      <div className="hero">
+        <img src={import.meta.env.BASE_URL + "hero-earbuds.jpg"} alt="6th Sense earbuds" onError={(e) => { e.currentTarget.style.display = "none"; }} />
+        <span className="tag lime t1">EARBUDS + APP</span>
+        <span className="tag purple t2">INCLUSIVE</span>
+        <Sparkles className="spark s1" size={22} />
+        <Sparkles className="spark s2" size={16} />
+      </div>
+      <div className="welcome-copy">
+        <span className="tag lime small">6TH SENSE</span>
+        <h1>6th <em>Sense</em></h1>
+        <p className="lead">{TAGLINE}</p>
+        <p className="muted">It uses an app that only works when the earbuds are in your ears and paired with your smartphone.</p>
+      </div>
+      <div className="cta">
+        <button className="btn lime" onClick={onNext}>Get started</button>
+        <Dots n={6} i={0} />
+      </div>
+    </div>
+  );
+}
+
+function Who({ onBack, onNext }) {
+  const icons = { hear: Ear, see: Eye, danger: ShieldAlert, sign: Hand };
+  return (
+    <div className="screen">
+      <TopBar title="6th Sense" onBack={onBack} />
+      <div className="body">
+        <h1 className="h-lg">Who is it <em>meant for?</em></h1>
+        <p className="muted">The app is meant for:</p>
+        <div className="list">
+          {WHO_FOR.map((w) => {
+            const I = icons[w.key];
+            return (
+              <div className="card row" key={w.key}>
+                <span className="round lime-soft"><I size={20} /></span>
+                <div><b>{w.title}</b>{w.note && <small>{w.note}</small>}</div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="cta"><button className="btn lime" onClick={onNext}>Next</button><Dots n={6} i={1} /></div>
+    </div>
+  );
+}
+
+function How({ onBack, onNext }) {
+  return (
+    <div className="screen">
+      <TopBar title="6th Sense" onBack={onBack} />
+      <div className="body">
+        <h1 className="h-lg">How does it <em>help?</em></h1>
+        <p className="lead">{HOW.has}</p>
+        <div className="pipeline big">
+          {[Camera, Sparkles, Volume2].map((I, k) => (
+            <div className="pipe-step" key={k}>
+              <span className={`round ${k === 1 ? "purple" : "lime"}`}><I size={20} /></span>
+              <small>{HOW.steps[k]}</small>
+            </div>
+          ))}
+        </div>
+        <div className="card"><p>{HOW.captures}</p></div>
+        <div className="card"><p>{HOW.projects}</p></div>
+      </div>
+      <div className="cta"><button className="btn lime" onClick={onNext}>Next</button><Dots n={6} i={2} /></div>
+    </div>
+  );
+}
+
+function EarbudPills({ connected }) {
+  return (
+    <div className="pills">
+      <span className={`pill ${connected ? "on" : ""}`}>Left <i /> {connected ? "In ear" : "—"}</span>
+      <span className={`pill ${connected ? "on" : ""}`}>Right <i /> {connected ? "In ear" : "—"}</span>
+    </div>
+  );
+}
+
+function Pair({ earbuds, s, update, onBack, onNext }) {
+  const [checking, setChecking] = useState(false);
+  const [msg, setMsg] = useState("");
+  const check = async () => {
+    setChecking(true); setMsg("");
+    // device names only become visible after audio permission
+    await askCameraPermission().catch(() => {});
+    const ok = await earbuds.check();
+    setChecking(false);
+    setMsg(ok ? "" : "No earbuds found. Put them in your ears and pair them with your phone in Bluetooth settings, then check again.");
+  };
+  return (
+    <div className="screen">
+      <TopBar title="Earbuds" onBack={onBack} />
+      <div className="body">
+        <h1 className="h-lg">Put your <em>earbuds</em> in</h1>
+        <EarbudPills connected={earbuds.connected} />
+        <div className="buds-visual">
+          <img src={import.meta.env.BASE_URL + "hero-earbuds.jpg"} alt="" onError={(e) => { e.currentTarget.style.display = "none"; }} />
+          <div className={`ring ${earbuds.connected ? "ok" : ""}`}><Bluetooth size={28} /></div>
+        </div>
+        <p className="muted center">{REQUIREMENT}</p>
+        {earbuds.connected && <p className="ok-line"><Check size={16} /> Paired: {earbuds.label}</p>}
+        {msg && <p className="warn-line">{msg}</p>}
+      </div>
+      <div className="cta">
+        {earbuds.connected
+          ? <button className="btn lime" onClick={onNext}>Continue</button>
+          : <button className="btn lime" onClick={check} disabled={checking}>{checking ? "Checking…" : "Check my earbuds"}</button>}
+        {!earbuds.connected && (
+          <button className="btn ghost" onClick={() => update({ demoEarbuds: true })}>Use demo earbuds (prototype)</button>
+        )}
+        <Dots n={6} i={3} />
+      </div>
+    </div>
+  );
+}
+
+function Permissions({ onBack, onNext }) {
+  const [cam, setCam] = useState("ask");
+  const [spk, setSpk] = useState("ask");
+  const allowCam = async () => setCam(await askCameraPermission());
+  const allowSpk = () => { setSpk(speak("The speaker is ready.") ? "granted" : "unavailable"); };
+  const Row = ({ icon: I, title, text, state, onAllow }) => (
+    <div className="card row perm">
+      <span className="round lime-soft"><I size={20} /></span>
+      <div><b>{title}</b><small>{text}</small></div>
+      {state === "granted" ? <span className="badge ok"><Check size={14} /> Allowed</span>
+        : state === "denied" ? <span className="badge bad">Blocked</span>
+        : state === "unavailable" ? <span className="badge bad">Not available</span>
+        : <button className="btn mini lime" onClick={onAllow}>Allow</button>}
+    </div>
+  );
+  return (
+    <div className="screen">
+      <TopBar title="Permissions" onBack={onBack} />
+      <div className="body">
+        <h1 className="h-lg">Allow camera <em>&amp; speaker</em></h1>
+        <p className="muted">{HOW.permission}</p>
+        <Row icon={Camera} title="Camera" text="Captures everything around you, live." state={cam} onAllow={allowCam} />
+        <Row icon={Volume2} title="Speaker" text="Projects it as sound, or as a hologram." state={spk} onAllow={allowSpk} />
+        {cam === "denied" && <p className="warn-line">The camera was blocked. Allow it in your browser's site settings, then tap Allow again.</p>}
+        {cam === "unavailable" && <p className="warn-line">This device has no camera. You can still try the app (prototype).</p>}
+      </div>
+      <div className="cta">
+        <button className="btn lime" onClick={onNext} disabled={!(cam === "granted" || cam === "unavailable") || spk !== "granted"}>Continue</button>
+        <Dots n={6} i={4} />
+      </div>
+    </div>
+  );
+}
+
+function ModeCard({ m, selected, onClick }) {
+  const I = MODE_ICON[m.id];
+  return (
+    <button className={`card mode ${selected ? "sel" : ""}`} onClick={onClick}>
+      <div className="mode-head">
+        <span className={`round ${m.id === 3 ? "purple" : "lime"}`}><I size={20} /></span>
+        <div><small className="mono">{m.name.toUpperCase()} · {m.output.toUpperCase()}</small><b>{m.title}</b></div>
+        {selected && <Check className="sel-check" size={18} />}
+      </div>
+      <p>{m.desc}</p>
+      <small className="note">{m.note}</small>
+    </button>
+  );
+}
+
+function ModePick({ value, onPick, onBack }) {
+  const [sel, setSel] = useState(value || 1);
+  return (
+    <div className="screen">
+      <TopBar title="Choose your mode" onBack={onBack} />
+      <div className="body">
+        <h1 className="h-lg">There are <em>3 modes</em></h1>
+        {[1, 2, 3].map((k) => <ModeCard key={k} m={MODES[k]} selected={sel === k} onClick={() => setSel(k)} />)}
+      </div>
+      <div className="cta"><button className="btn lime" onClick={() => onPick(sel)}>Start {MODES[sel].name}</button><Dots n={6} i={5} /></div>
+    </div>
+  );
+}
+
+/* ============================================================ main app */
+function Main({ s, update, earbuds, onRestart }) {
+  const [tab, setTab] = useState("live");
+  const [lastEvent, setLastEvent] = useState("");
+  const [sosFlash, setSosFlash] = useState(null);
+  const sendSOS = useSOS(s, setSosFlash);
+  useShake(!!s.sosNumber, sendSOS);
+  const tabs = [
+    { id: "live", icon: Radio, label: "Live" },
+    { id: "chat", icon: MessageCircle, label: "AI chat" },
+    { id: "sos", icon: ShieldAlert, label: "SOS" },
+    { id: "settings", icon: Cog, label: "Settings" },
+  ];
+  return (
+    <div className="screen main">
+      {tab === "live" && <Live s={s} earbuds={earbuds} onEvent={setLastEvent} />}
+      {tab === "chat" && <Chat s={s} earbuds={earbuds} lastEvent={lastEvent} />}
+      {tab === "sos" && <SosScreen s={s} update={update} onSend={sendSOS} />}
+      {tab === "settings" && <SettingsScreen s={s} update={update} earbuds={earbuds} onRestart={onRestart} />}
+      {sosFlash && <SosSent info={sosFlash} onClose={() => setSosFlash(null)} />}
+      <nav className="tabbar">
+        {tabs.map(({ id, icon: I, label }) => (
+          <button key={id} className={`tab ${tab === id ? "on" : ""} ${id === "sos" ? "sos" : ""}`} onClick={() => setTab(id)} aria-label={label}>
+            <span><I size={20} /></span><small>{label}</small>
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+/* ---------------- Live ---------------- */
+function Live({ s, earbuds, onEvent }) {
+  const mode = MODES[s.mode];
+  const ModeIcon = MODE_ICON[s.mode];
+  const active = earbuds.connected;
+  const { videoRef, state, level } = useCamera(active);
+  const [events, setEvents] = useState([]);
+  const [step, setStep] = useState(-1);         // pipeline highlight 0..2
+  const [reply, setReply] = useState(null);     // Mode 3 answer helper
+  const [holo, setHolo] = useState(null);       // Mode 3 hologram for the other person
+  const idx = useRef(0);
+  const lastLoud = useRef(0);
+
+  const push = useCallback((ev) => {
+    setEvents((p) => [{ ...ev, id: Math.random(), at: new Date() }, ...p].slice(0, 6));
+    onEvent(ev.text);
+    setStep(0); setTimeout(() => setStep(1), 450); setTimeout(() => setStep(2), 900); setTimeout(() => setStep(-1), 1800);
+    if (s.mode === 2) speak(ev.text);
+    if (s.mode === 3) {
+      if (ev.kind === "sign") { speak(`They signed: ${ev.text}`); setReply(ev.answer); }
+      else speak(ev.text);
+    }
+  }, [s.mode, onEvent]);
+
+  // demo AI: an example interpretation every few seconds
+  useEffect(() => {
+    if (!active) return;
+    setEvents([]); setReply(null); setHolo(null); idx.current = 0;
+    const list = DEMO_EVENTS[s.mode].filter((e) => !(s.mode === 1 && e.kind === "gesture" && !s.translateGestures));
+    const tick = () => { push(list[idx.current % list.length]); idx.current++; };
+    const first = setTimeout(tick, 1500);
+    const iv = setInterval(tick, s.mode === 3 ? 9000 : 6500);
+    return () => { clearTimeout(first); clearInterval(iv); stopSpeaking(); };
+  }, [active, s.mode, s.translateGestures, push]);
+
+  // real: a loud sound picked up by the camera's microphone (Mode 1)
+  useEffect(() => {
+    if (s.mode !== 1 || level < 0.55) return;
+    const now = Date.now();
+    if (now - lastLoud.current < 5000) return;
+    lastLoud.current = now;
+    push({ kind: "danger", text: "A loud sound just happened near you.", real: true });
+  }, [level, s.mode, push]);
+
+  if (!active) {
+    return (
+      <div className="live locked">
+        <EarbudPills connected={false} />
+        <div className="lock-card">
+          <span className="ring"><Bluetooth size={28} /></span>
+          <h2>Earbuds not connected</h2>
+          <p className="muted">{REQUIREMENT}</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="live">
+      <video ref={videoRef} className="cam" playsInline muted />
+      {state !== "on" && (
+        <div className="cam-fallback">
+          <Camera size={32} />
+          <p>{state === "denied" ? "Camera blocked. Allow it in your browser settings." : state === "unavailable" ? "No camera found on this device." : "Starting camera…"}</p>
+        </div>
+      )}
+      <div className="live-top">
+        <EarbudPills connected />
+        <div className="mode-chip"><ModeIcon size={14} /> {mode.name} · {mode.output}</div>
+      </div>
+
+      <div className="live-bottom">
+        <div className="pipeline">
+          {[Camera, Sparkles, Volume2].map((I, k) => (
+            <div key={k} className={`pipe-step ${step === k ? "hot" : ""}`}>
+              <span className="round small"><I size={14} /></span><small>{["Records", "Translates", "Projects"][k]}</small>
+            </div>
+          ))}
+          <span className="demo-chip" title="Example interpretations: this prototype has no AI key">DEMO AI</span>
+        </div>
+
+        {s.mode === 1 && <Hologram events={events} level={level} />}
+        {s.mode === 2 && <SoundOut events={events} />}
+        {s.mode === 3 && (
+          <Mode3Out events={events} reply={reply} replyStyle={s.mode3Reply}
+            onShowHolo={(t) => setHolo(t)} />
+        )}
+      </div>
+      {holo && <HoloForOther text={holo} onClose={() => setHolo(null)} />}
+    </div>
+  );
+}
+
+function Hologram({ events, level }) {
+  return (
+    <div className="holo">
+      <div className="holo-head"><span className="mono">HOLOGRAM · TEXT</span><Meter level={level} /></div>
+      {events.length === 0 && <p className="holo-line dim">Listening and watching…</p>}
+      {events.slice(0, 3).map((e, k) => (
+        <p key={e.id} className={`holo-line ${k === 0 ? "new" : "old"} ${e.kind}`}>
+          <span className="kind">{e.kind === "gesture" ? "Gesture" : e.kind === "danger" ? "Danger" : "Sound"}</span>
+          {e.text}
+          {e.real && <span className="real">live mic</span>}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function Meter({ level }) {
+  return <span className="meter" aria-label="sound level">{[0, 1, 2, 3, 4].map((k) => <i key={k} className={level > k * 0.15 + 0.05 ? "on" : ""} />)}</span>;
+}
+
+function SoundOut({ events }) {
+  const e = events[0];
+  return (
+    <div className="card sound">
+      <div className="wave">{Array.from({ length: 28 }, (_, k) => <i key={k} style={{ animationDelay: `${(k % 7) * 0.09}s` }} className={e ? "play" : ""} />)}</div>
+      <div className="sound-text">
+        <span className="mono">SPEAKING IN YOUR EARBUDS</span>
+        <p className={e?.kind === "danger" ? "danger" : ""}>{e ? e.text : "Looking around you…"}</p>
+        {e && <button className="btn mini ghost" onClick={() => speak(e.text)}><Volume2 size={14} /> Repeat</button>}
+      </div>
+    </div>
+  );
+}
+
+function Mode3Out({ events, reply, replyStyle, onShowHolo }) {
+  const e = events[0];
+  return (
+    <div className="m3">
+      <div className="card">
+        <span className="mono">{e?.kind === "sign" ? "SIGN LANGUAGE → SOUND" : "AROUND YOU"}</span>
+        <p className="big-q">{e ? (e.kind === "sign" ? `“${e.text}”` : e.text) : "Watching for sign language…"}</p>
+      </div>
+      {reply && e?.kind === "sign" && (
+        replyStyle === "gestures" ? (
+          <div className="card answer">
+            <span className="mono">ANSWER WITH THESE GESTURES · “{reply.text}”</span>
+            <ol>{reply.gestures.map((g, k) => <li key={k}><Hand size={14} /> {g}</li>)}</ol>
+          </div>
+        ) : (
+          <button className="btn purple" onClick={() => onShowHolo(reply.text)}>
+            Show “{reply.text}” as a hologram for them
+          </button>
+        )
+      )}
+    </div>
+  );
+}
+
+function HoloForOther({ text, onClose }) {
+  return (
+    <div className="holo-full" onClick={onClose}>
+      <span className="mono">HOLOGRAM FOR THE OTHER PERSON</span>
+      <p>{text}</p>
+      <small>Tap to close</small>
+    </div>
+  );
+}
+
+/* ---------------- AI chat ---------------- */
+function Chat({ s, earbuds, lastEvent }) {
+  const [msgs, setMsgs] = useState([{ me: false, t: "Hi! I'm the 6th Sense AI chatbot. Ask me what's around you, or how a mode works." }]);
+  const [q, setQ] = useState("");
+  const endRef = useRef(null);
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs]);
+  const ask = (text) => {
+    const t = (text ?? q).trim(); if (!t) return;
+    const r = chatReply(t, { lastEvent, modeName: MODES[s.mode].name, sosReady: !!s.sosNumber, earbuds: earbuds.connected });
+    setMsgs((m) => [...m, { me: true, t }, { me: false, t: r }]);
+    setQ("");
+    if (s.mode === 2) speak(r);
+  };
+  return (
+    <div className="chat">
+      <TopBar title="AI chatbot" right={<span className="demo-chip">DEMO</span>} />
+      <div className="msgs">
+        {msgs.map((m, k) => <div key={k} className={`msg ${m.me ? "me" : ""}`}>{m.t}</div>)}
+        <div ref={endRef} />
+      </div>
+      <div className="quick">
+        {["What's around me?", "Repeat the last alert", "How do gestures work?"].map((x) => (
+          <button key={x} className="chip" onClick={() => ask(x)}>{x}</button>
+        ))}
+      </div>
+      <form className="composer" onSubmit={(e) => { e.preventDefault(); ask(); }}>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask the AI…" aria-label="Message" />
+        <button className="round lime" aria-label="Send"><Send size={18} /></button>
+      </form>
+    </div>
+  );
+}
+
+/* ---------------- SOS ---------------- */
+function useSOS(s, setFlash) {
+  return useCallback(async () => {
+    if (!s.sosNumber) { setFlash({ error: "Add an emergency number first (SOS tab)." }); return; }
+    const loc = await getLocation();
+    const link = loc ? `https://maps.google.com/?q=${loc.lat.toFixed(6)},${loc.lng.toFixed(6)}` : "(location unavailable)";
+    const body = `${s.sosMessage} ${link}`;
+    setFlash({ number: s.sosNumber, body, loc });
+    const sep = /iPhone|iPad|Mac/i.test(navigator.userAgent) ? "&" : "?";
+    window.location.href = `sms:${encodeURIComponent(s.sosNumber)}${sep}body=${encodeURIComponent(body)}`;
+  }, [s.sosNumber, s.sosMessage, setFlash]);
+}
+
+function SosScreen({ s, update, onSend }) {
+  const [motion, setMotion] = useState(null);
+  return (
+    <div className="sos">
+      <TopBar title="SOS" />
+      <div className="body">
+        <p className="muted">{SOS.intro}</p>
+        <label className="field"><span>Emergency number</span>
+          <input type="tel" inputMode="tel" placeholder="+33 6 12 34 56 78" value={s.sosNumber}
+            onChange={(e) => update({ sosNumber: e.target.value })} />
+        </label>
+        <label className="field"><span>Message</span>
+          <textarea rows={3} value={s.sosMessage} onChange={(e) => update({ sosMessage: e.target.value })} />
+        </label>
+        <button className="sos-btn" onClick={onSend} disabled={!s.sosNumber}>
+          <span>SOS</span><small>Press to send</small>
+        </button>
+        <div className="card row">
+          <span className="round lime-soft"><Smartphone size={20} /></span>
+          <div><b>Shake the phone</b><small>{s.sosNumber ? "Shaking sends the SOS too." : "Add a number to turn on shake to send."}</small></div>
+          {motion === null && <button className="btn mini lime" onClick={async () => setMotion(await askMotionPermission())}>Enable</button>}
+          {motion === true && <span className="badge ok"><Check size={14} /> On</span>}
+          {motion === false && <span className="badge bad">Not available</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SosSent({ info, onClose }) {
+  return (
+    <div className="sheet-bg" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()}>
+        <button className="icon-btn close" onClick={onClose} aria-label="Close"><X size={18} /></button>
+        {info.error ? (<><h2>SOS not sent</h2><p className="muted">{info.error}</p></>) : (
+          <>
+            <span className="round purple big"><Send size={22} /></span>
+            <h2>SOS ready for {info.number}</h2>
+            <p className="muted">Your messages app opens with the message and your live location.</p>
+            <div className="card"><p className="mono-sm">{info.body}</p></div>
+            {info.loc && <p className="ok-line"><MapPin size={16} /> Location found (±{Math.round(info.loc.acc)} m)</p>}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- Settings ---------------- */
+function Toggle({ on, onChange, label }) {
+  return <button role="switch" aria-checked={on} aria-label={label} className={`toggle ${on ? "on" : ""}`} onClick={() => onChange(!on)}><i /></button>;
+}
+
+function SettingsScreen({ s, update, earbuds, onRestart }) {
+  const [about, setAbout] = useState(false);
+  if (about) return <About onBack={() => setAbout(false)} />;
+  return (
+    <div className="settings">
+      <TopBar title="Settings" />
+      <div className="body">
+        <span className="mono label">MODE</span>
+        <div className="seg">
+          {[1, 2, 3].map((k) => {
+            const I = MODE_ICON[k];
+            return <button key={k} className={s.mode === k ? "on" : ""} onClick={() => update({ mode: k })}><I size={16} /> {MODES[k].name}</button>;
+          })}
+        </div>
+        <p className="muted small">{MODES[s.mode].title}: {MODES[s.mode].output}.</p>
+
+        <span className="mono label">MODE 1</span>
+        <div className="card row">
+          <div><b>Translate gestures</b><small>If you don't want gestures to be translated, turn this off.</small></div>
+          <Toggle on={s.translateGestures} onChange={(v) => update({ translateGestures: v })} label="Translate gestures" />
+        </div>
+
+        <span className="mono label">MODE 3 · HOW TO ANSWER</span>
+        <div className="seg two">
+          <button className={s.mode3Reply === "gestures" ? "on" : ""} onClick={() => update({ mode3Reply: "gestures" })}><Hand size={16} /> Tell me the gestures</button>
+          <button className={s.mode3Reply === "hologram" ? "on" : ""} onClick={() => update({ mode3Reply: "hologram" })}><Sparkles size={16} /> Hologram for them</button>
+        </div>
+
+        <span className="mono label">EARBUDS</span>
+        <div className="card row">
+          <span className="round lime-soft"><Bluetooth size={20} /></span>
+          <div><b>{earbuds.connected ? "Paired and in your ears" : "Not connected"}</b><small>{earbuds.label || "Pair them in your phone's Bluetooth settings."}</small></div>
+          <button className="btn mini ghost" onClick={earbuds.check}>Check</button>
+        </div>
+        <div className="card row">
+          <div><b>Demo earbuds</b><small>Prototype only: pretend the earbuds are paired.</small></div>
+          <Toggle on={s.demoEarbuds} onChange={(v) => update({ demoEarbuds: v })} label="Demo earbuds" />
+        </div>
+
+        <span className="mono label">ABOUT</span>
+        <button className="card row link" onClick={() => setAbout(true)}>
+          <span className="round purple"><Info size={20} /></span>
+          <div><b>About 6th Sense</b><small>UNESCO's values, and how it all works</small></div>
+          <ChevronRight size={18} />
+        </button>
+        <button className="btn ghost" onClick={onRestart}>Start again from the beginning</button>
+      </div>
+    </div>
+  );
+}
+
+function About({ onBack }) {
+  return (
+    <div className="settings">
+      <TopBar title="About" onBack={onBack} />
+      <div className="body about">
+        <span className="tag lime small">6TH SENSE</span>
+        <h1 className="h-lg">{TAGLINE}</h1>
+        {ABOUT.map((p, k) => <p key={k}>{p}</p>)}
+        <div className="card"><span className="mono">IN CONCLUSION</span><p>{CONCLUSION}</p></div>
+      </div>
+    </div>
+  );
+}
