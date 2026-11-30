@@ -11,7 +11,7 @@ import {
   useSettings, useEarbuds, useCamera, askCameraPermission, speak, stopSpeaking,
   useShake, askMotionPermission, getLocation, useCaptions, listenOnce, snapshot, speechSupported,
 } from "./device.js";
-import { ask, grabFrame, grabFrames, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey, aiLog, onAiLog } from "./ai.js";
+import { ask, grabFrame, grabFrames, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey, aiLog, onAiLog, remainingToday } from "./ai.js";
 
 const MODE_ICON = { 1: Ear, 2: Eye, 3: Hand };
 
@@ -294,6 +294,7 @@ function Live({ s, earbuds, onEvent }) {
   const [facing, setFacing] = useState("environment");
   const { videoRef, state, level, getWav } = useCamera(active, facing);
   const [lastCheck, setLastCheck] = useState(null); // { at, found }
+  const [left, setLeft] = useState(null);           // free AI checks left today
   const [events, setEvents] = useState([]);
   const [step, setStep] = useState(-1);         // pipeline highlight 0..2
   const [reply, setReply] = useState(null);     // Mode 3 answer helper
@@ -323,15 +324,28 @@ function Live({ s, earbuds, onEvent }) {
     (t) => push({ kind: "speech", text: t, real: true }));
   const captionsOn = useRef(false); captionsOn.current = captions.state === "on";
 
-  // REAL AI: every few seconds the camera picture + the last seconds of sound go to Gemini
+  // REAL AI: when something moves or makes a sound (and at most every 6-8 s), the camera
+  // pictures + the last seconds of sound go to Gemini. Saves the free daily budget.
+  const askNow = useRef(false);
+  const levelRef = useRef(0); levelRef.current = level;
   useEffect(() => {
     if (!active || !realAI || state !== "on") return;
-    let alive = true, timer = 0;
+    let alive = true, busy = false, stopped = false, lastCall = 0, prev = null, peak = 0;
     const key = s.geminiKey.trim();
-    const loop = async () => {
-      if (!alive) return;
-      if (document.hidden) { timer = setTimeout(loop, 2000); return; }
-      let wait = s.mode === 3 ? 3500 : 5000;
+    const minGap = s.mode === 3 ? 6000 : 8000;
+    const small = document.createElement("canvas"); small.width = 32; small.height = 24;
+    const sctx = small.getContext("2d", { willReadFrequently: true });
+    const motion = () => {
+      const v = videoRef.current; if (!v?.videoWidth) return 0;
+      sctx.drawImage(v, 0, 0, 32, 24);
+      const d = sctx.getImageData(0, 0, 32, 24).data, g = new Uint8Array(768);
+      let diff = 0;
+      for (let i = 0; i < 768; i++) { g[i] = (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3; if (prev) diff += Math.abs(g[i] - prev[i]); }
+      prev = g; return diff / 768;
+    };
+    remainingToday(key).then((n) => alive && setLeft(n));
+    const run = async () => {
+      busy = true;
       try {
         setAiStatus("thinking");
         const v = videoRef.current;
@@ -369,13 +383,24 @@ function Live({ s, earbuds, onEvent }) {
       } catch (e) {
         if (!alive) return;
         setAiStatus({ error: e.message, kind: e.kind });
-        if (e.kind === "key") return;            // wrong key: stop until it is fixed in Settings
-        wait = e.kind === "quota" ? 20000 : 8000;
+        if (e.kind === "key" || e.kind === "daily") stopped = true;   // wait for a new key / tomorrow
+        if (e.kind === "quota") lastCall = Date.now() + 15000;        // per-minute limit: pause a bit
+      } finally {
+        busy = false;
+        remainingToday(key).then((n) => alive && setLeft(n));
       }
-      if (alive) timer = setTimeout(loop, wait);
     };
-    timer = setTimeout(loop, 1200);
-    return () => { alive = false; clearTimeout(timer); stopSpeaking(); };
+    const iv = setInterval(() => {
+      if (!alive || busy || stopped || document.hidden) return;
+      const mv = motion();
+      peak = Math.max(peak, levelRef.current);
+      const now = Date.now();
+      const changed = lastCall === 0 || mv > 9 || peak > 0.3;
+      if (askNow.current || (changed && now - lastCall >= minGap)) {
+        askNow.current = false; lastCall = now; peak = 0; run();
+      }
+    }, 700);
+    return () => { alive = false; clearInterval(iv); stopSpeaking(); };
   }, [active, realAI, state, s.mode, s.translateGestures, s.geminiKey, push, getWav, videoRef, facing]);
 
   // DEMO (no AI key yet): example interpretations every few seconds
@@ -439,7 +464,12 @@ function Live({ s, earbuds, onEvent }) {
         </div>
         {!realAI && <p className="ai-note">Examples only. Add your free Gemini key in Settings to turn on the real AI.</p>}
         {aiStatus?.error && <p className={`ai-note ${aiStatus.kind === "key" ? "bad" : ""}`}>{aiStatus.error}</p>}
-        {realAI && !aiStatus?.error && <AiHeartbeat last={lastCheck} thinking={aiStatus === "thinking"} facing={facing} />}
+        {realAI && (aiStatus?.kind !== "daily" && aiStatus?.kind !== "key") && (
+          <div className="ai-row">
+            {!aiStatus?.error && <AiHeartbeat last={lastCheck} thinking={aiStatus === "thinking"} facing={facing} left={left} />}
+            <button className="btn mini ghost" onClick={() => { askNow.current = true; }} disabled={aiStatus === "thinking"}><Sparkles size={12} /> Check now</button>
+          </div>
+        )}
 
         {s.mode === 1 && <Hologram events={events} level={level} interim={captions.interim} captions={s.captions ? captions.state : "off"} />}
         {s.mode === 2 && <SoundOut events={events} />}
@@ -453,13 +483,15 @@ function Live({ s, earbuds, onEvent }) {
   );
 }
 
-function AiHeartbeat({ last, thinking, facing }) {
+function AiHeartbeat({ last, thinking, facing, left }) {
   const [, tick] = useState(0);
   useEffect(() => { const i = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(i); }, []);
   const ago = last ? Math.max(0, Math.round((Date.now() - last.at) / 1000)) : null;
   return (
     <p className="ai-note">
       {thinking ? "AI is looking…" : last ? `AI checked ${ago}s ago · ${last.found ? "found something" : "nothing new"}` : "AI starting…"}
+      {!thinking && last && ago > 9 ? " · waiting for movement or sound" : ""}
+      {left != null ? ` · ${left} free checks left today` : ""}
       {" · "}{facing === "user" ? "front camera" : "back camera"}
     </p>
   );

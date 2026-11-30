@@ -19,13 +19,33 @@ async function call(key, path, body) {
   if (!r.ok) {
     const msg = j?.error?.message || `AI error ${r.status}`;
     const reason = JSON.stringify(j?.error?.details || "");
-    if (r.status === 429) throw new AIError("quota", "The free AI limit was reached. Retrying in a moment…");
+    if (r.status === 429 && /PerDay/i.test(reason)) throw new AIError("exhausted", "Today's free limit for this model is used up.");
+    if (r.status === 429) throw new AIError("quota", "The free AI limit per minute was reached. Retrying in a moment…");
     if (r.status === 503 || r.status === 404 || r.status === 500 || /high demand|overloaded|no longer available|UNAVAILABLE/i.test(msg))
       throw new AIError("busy", msg);
     if (/API_KEY|API key/i.test(reason + msg) || r.status === 401 || r.status === 403) throw new AIError("key", "This Gemini key doesn't work. Check it in Settings.");
     throw new AIError("other", msg);
   }
   return j;
+}
+
+/* ---- free-tier budget: requests per model per day (Google's free tier: 20) ---- */
+export const FREE_PER_MODEL = 20;
+const USE_KEY = "sixth-sense-ai-use";
+const today = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" }); // Google resets at midnight Pacific
+function readUsage() {
+  try { const u = JSON.parse(localStorage.getItem(USE_KEY) || "{}"); return u.day === today() ? u : { day: today(), used: {}, out: {} }; }
+  catch { return { day: today(), used: {}, out: {} }; }
+}
+function saveUse(u) { try { localStorage.setItem(USE_KEY, JSON.stringify(u)); } catch {} }
+function countUse(model) { const u = readUsage(); u.used[model] = (u.used[model] || 0) + 1; saveUse(u); }
+function markOut(model) { const u = readUsage(); u.out[model] = 1; saveUse(u); }
+export function isOut(model) { return !!readUsage().out[model]; }
+export async function remainingToday(key) {
+  if (!key) return null;
+  const m = await listModels(key).catch(() => null); if (!m) return null;
+  const u = readUsage();
+  return m.ranked.slice(0, 6).reduce((n, name) => n + (u.out[name] ? 0 : Math.max(0, FREE_PER_MODEL - (u.used[name] || 0))), 0);
 }
 
 /* ---- pick the newest fast model this key can use (names change over time) ---- */
@@ -56,12 +76,15 @@ export async function listModels(key) {
 }
 export async function pickModel(key) {
   const m = await listModels(key);
+  for (let k = 0; k < m.ranked.length && isOut(m.ranked[m.i]); k++) m.i = (m.i + 1) % m.ranked.length;
   return m.ranked[m.i];
 }
 // the model is overloaded or gone: use the next best one (comes back to the best after a while)
 async function nextModel(key, failed) {
   const m = await listModels(key);
   if (m.ranked[m.i] === failed) m.i = (m.i + 1) % m.ranked.length;
+  for (let k = 0; k < m.ranked.length && isOut(m.ranked[m.i]); k++) m.i = (m.i + 1) % m.ranked.length;
+  if (isOut(m.ranked[m.i])) throw new AIError("daily", "Today's free AI limit is used up on every model (Google gives 20 requests per model per day). It comes back tomorrow, or turn on billing for your key in Google AI Studio for all-day live use.");
   clearTimeout(m.reset);
   m.reset = setTimeout(() => { m.i = 0; }, 10 * 60 * 1000);
   return m.ranked[m.i];
@@ -121,10 +144,11 @@ export async function ask(key, { system, parts, json = true, history = [], tag =
   };
   try {
     for (let tries = 0; ; tries++) {
-      try { j = await once(model); break; }
+      try { countUse(model); j = await once(model); break; }
       catch (e) {
-        if (e.kind !== "busy" || tries >= 3) throw e;
-        log({ tag, model, images, sound, ms: Math.round(performance.now() - t0), error: "busy, switching model: " + e.message });
+        if (e.kind === "exhausted") markOut(model);
+        if (!(e.kind === "busy" || e.kind === "exhausted") || tries >= 8) throw e;
+        log({ tag, model, images, sound, ms: Math.round(performance.now() - t0), error: (e.kind === "busy" ? "overloaded" : "daily limit used up") + ", switching model" });
         model = await nextModel(key, model);
       }
     }

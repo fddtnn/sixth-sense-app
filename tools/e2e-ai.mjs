@@ -24,7 +24,7 @@ const proc = spawn(CHROME, [
 
 /* ---------------- mock Gemini ---------------- */
 const seen = { models: 0, gen: [], badKey: 0 };
-let quotaOnce = false, busyOnce = false;
+let quotaOnce = false, busyOnce = false, dayOnce = false;
 function mockGemini(url, method, headers, body) {
   const key = headers["x-goog-api-key"] || headers["X-Goog-Api-Key"];
   if (key === "bad-key") { seen.badKey++; return [400, { error: { code: 400, message: "API key not valid. Please pass a valid API key.", details: [{ reason: "API_KEY_INVALID" }] } }]; }
@@ -48,6 +48,7 @@ function mockGemini(url, method, headers, body) {
     const kind = /AI chatbot/.test(sys) ? "chat" : /can.t hear/.test(sys) ? "m1" : /eyes of/.test(sys) ? "m2" : /uses sign language/.test(sys) ? "m3" : "?";
     seen.gen.push({ kind, model: url.match(/models\/([^:]+)/)[1], imgs: imgs.length, wav: !!wav, wavOk, json: j.generationConfig?.responseMimeType, thinking: j.generationConfig?.thinkingConfig, maxTok: j.generationConfig?.maxOutputTokens, text: parts[0].text, history: j.contents.length - 1 });
     if (kind === "m1" && !busyOnce) { busyOnce = true; return [503, { error: { code: 503, status: "UNAVAILABLE", message: "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later." } }]; }
+    if (kind === "chat" && !dayOnce) { dayOnce = true; return [429, { error: { code: 429, message: "You exceeded your current quota", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaValue: "20" }] }] } }]; }
     if (kind === "m2" && !quotaOnce) { quotaOnce = true; return [429, { error: { code: 429, message: "Resource exhausted" } }]; }
     const reply = {
       m1: { events: [{ kind: "danger", text: "A car horn is honking on your left." }, { kind: "gesture", text: "The man is waving at you." }] },
@@ -144,6 +145,7 @@ try {
   await click("Live");
   check("LIVE AI chip shown", await waitFor("!!document.querySelector('.live-chip')"));
   check("live captions show speech", await waitFor("document.body.innerText.includes('Hello, can you hear me?')"));
+  check("shows free checks left today", await waitFor("document.body.innerText.includes('free checks left today')", 10000));
   check("AI danger + gesture in hologram", await waitFor("document.body.innerText.includes('A car horn is honking on your left.')", 10000));
   await sleep(300); await shot("live-mode1-real");
   const m1 = seen.gen.find((g) => g.kind === "m1");
@@ -183,12 +185,13 @@ try {
   await click("AI chat");
   await click("What's around me?");
   check("chat answers from AI", await waitFor("document.body.innerText.includes('test pattern on a screen')", 8000));
-  const ch = seen.gen.find((g) => g.kind === "chat");
+  check("daily limit on one model -> next model answers", new Set(seen.gen.filter((g) => g.kind === "chat").map((g) => g.model)).size >= 2, seen.gen.filter((g) => g.kind === "chat").map((g) => g.model).join(","));
+  const ch = seen.gen.filter((g) => g.kind === "chat").at(-1);
   check("chat sent a camera picture, plain text", !!ch && ch.imgs === 1 && !ch.json, JSON.stringify(ch && { imgs: ch.imgs, json: ch.json }));
   await type('input[aria-label="Message"]', "How do I send an SOS?");
   await ev("document.querySelector('form.composer').requestSubmit()");
   await waitFor(`document.querySelectorAll('.msg').length>=5`, 8000);
-  const ch2 = seen.gen.filter((g) => g.kind === "chat")[1];
+  const ch2 = seen.gen.filter((g) => g.kind === "chat").at(-1);
   check("chat keeps the conversation, no picture for non-visual question", !!ch2 && ch2.history >= 2 && ch2.imgs === 0, JSON.stringify(ch2 && { history: ch2.history, imgs: ch2.imgs }));
   await shot("chat-real");
 
