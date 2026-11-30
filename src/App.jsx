@@ -79,8 +79,10 @@ function Welcome({ onNext }) {
         <img src={import.meta.env.BASE_URL + "logo-6sense.webp"} alt="6 sense logo" onError={(e) => { e.currentTarget.style.display = "none"; }} />
         <span className="tag lime t1">EARBUDS + APP</span>
         <span className="tag purple t2">INCLUSIVE</span>
-        <Sparkles className="spark s1" size={22} />
-        <Sparkles className="spark s2" size={16} />
+        {/* the 3 modes as small glowing badges: hear, see, sign */}
+        <span className="orb lime o1" title="Mode 1"><Ear size={17} /></span>
+        <span className="orb purple o2" title="Mode 2"><Eye size={17} /></span>
+        <span className="orb lime o3" title="Mode 3"><Hand size={17} /></span>
       </div>
       <div className="welcome-copy">
         <span className="tag lime small">6TH SENSE</span>

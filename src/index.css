@@ -313,3 +313,15 @@ p { margin: 0; line-height: 1.5; }
 .hero .t2 { top: 20px; right: 16px; }
 .hero .s1 { left: 22px; right: auto; bottom: 22px; top: auto; }
 .hero .s2 { right: 24px; left: auto; bottom: 30px; top: auto; }
+/* welcome hero: the 3 modes as glowing badges (replace the generic AI sparkles) */
+.hero .orb { position: absolute; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center;
+  backdrop-filter: blur(6px); animation: orb-float 4.5s ease-in-out infinite; }
+.hero .orb.lime { color: var(--lime); background: radial-gradient(circle at 35% 30%, rgba(200,245,59,.28), rgba(200,245,59,.06) 70%);
+  border: 1px solid rgba(200,245,59,.55); box-shadow: 0 0 22px rgba(200,245,59,.35), inset 0 0 10px rgba(200,245,59,.15); }
+.hero .orb.purple { color: var(--purple); background: radial-gradient(circle at 35% 30%, rgba(155,123,255,.32), rgba(155,123,255,.07) 70%);
+  border: 1px solid rgba(155,123,255,.6); box-shadow: 0 0 22px rgba(155,123,255,.4), inset 0 0 10px rgba(155,123,255,.18); }
+.hero .o1 { left: 20px; top: 150px; }
+.hero .o2 { right: 20px; top: 168px; animation-delay: -1.5s; }
+.hero .o3 { right: 26px; bottom: 22px; animation-delay: -3s; }
+@keyframes orb-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .hero .orb { animation: none; } }
