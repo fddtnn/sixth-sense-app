@@ -11,7 +11,7 @@ import {
   useSettings, useEarbuds, useCamera, askCameraPermission, speak, stopSpeaking,
   useShake, askMotionPermission, getLocation, useCaptions, listenOnce, snapshot, speechSupported,
 } from "./device.js";
-import { ask, grabFrame, grabFrames, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey, aiLog, onAiLog, remainingToday } from "./ai.js";
+import { ask, grabFrame, grabFrames, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey, aiLog, onAiLog, budgetText, isOpenRouter } from "./ai.js";
 
 const MODE_ICON = { 1: Ear, 2: Eye, 3: Hand };
 
@@ -294,7 +294,7 @@ function Live({ s, earbuds, onEvent }) {
   const [facing, setFacing] = useState("environment");
   const { videoRef, state, level, getWav } = useCamera(active, facing);
   const [lastCheck, setLastCheck] = useState(null); // { at, found }
-  const [left, setLeft] = useState(null);           // free AI checks left today
+  const [left, setLeft] = useState(null);           // budget: free checks left today, or money left
   const [events, setEvents] = useState([]);
   const [step, setStep] = useState(-1);         // pipeline highlight 0..2
   const [reply, setReply] = useState(null);     // Mode 3 answer helper
@@ -332,7 +332,8 @@ function Live({ s, earbuds, onEvent }) {
     if (!active || !realAI || state !== "on") return;
     let alive = true, busy = false, stopped = false, lastCall = 0, prev = null, peak = 0;
     const key = s.geminiKey.trim();
-    const minGap = s.mode === 3 ? 6000 : 8000;
+    const paid = isOpenRouter(key);
+    const minGap = paid ? (s.mode === 3 ? 4000 : 5000) : (s.mode === 3 ? 6000 : 8000);
     const small = document.createElement("canvas"); small.width = 32; small.height = 24;
     const sctx = small.getContext("2d", { willReadFrequently: true });
     const motion = () => {
@@ -343,7 +344,7 @@ function Live({ s, earbuds, onEvent }) {
       for (let i = 0; i < 768; i++) { g[i] = (d[i * 4] + d[i * 4 + 1] + d[i * 4 + 2]) / 3; if (prev) diff += Math.abs(g[i] - prev[i]); }
       prev = g; return diff / 768;
     };
-    remainingToday(key).then((n) => alive && setLeft(n));
+    budgetText(key).then((n) => alive && setLeft(n));
     const run = async () => {
       busy = true;
       try {
@@ -383,11 +384,11 @@ function Live({ s, earbuds, onEvent }) {
       } catch (e) {
         if (!alive) return;
         setAiStatus({ error: e.message, kind: e.kind });
-        if (e.kind === "key" || e.kind === "daily") stopped = true;   // wait for a new key / tomorrow
+        if (e.kind === "key" || e.kind === "daily" || e.kind === "credits") stopped = true;   // wait for a new key / tomorrow
         if (e.kind === "quota") lastCall = Date.now() + 15000;        // per-minute limit: pause a bit
       } finally {
         busy = false;
-        remainingToday(key).then((n) => alive && setLeft(n));
+        budgetText(key).then((n) => alive && setLeft(n));
       }
     };
     const iv = setInterval(() => {
@@ -464,7 +465,7 @@ function Live({ s, earbuds, onEvent }) {
         </div>
         {!realAI && <p className="ai-note">Examples only. Add your free Gemini key in Settings to turn on the real AI.</p>}
         {aiStatus?.error && <p className={`ai-note ${aiStatus.kind === "key" ? "bad" : ""}`}>{aiStatus.error}</p>}
-        {realAI && (aiStatus?.kind !== "daily" && aiStatus?.kind !== "key") && (
+        {realAI && !["daily", "key", "credits"].includes(aiStatus?.kind) && (
           <div className="ai-row">
             {!aiStatus?.error && <AiHeartbeat last={lastCheck} thinking={aiStatus === "thinking"} facing={facing} left={left} />}
             <button className="btn mini ghost" onClick={() => { askNow.current = true; }} disabled={aiStatus === "thinking"}><Sparkles size={12} /> Check now</button>
@@ -491,7 +492,7 @@ function AiHeartbeat({ last, thinking, facing, left }) {
     <p className="ai-note">
       {thinking ? "AI is looking…" : last ? `AI checked ${ago}s ago · ${last.found ? "found something" : "nothing new"}` : "AI starting…"}
       {!thinking && last && ago > 9 ? " · waiting for movement or sound" : ""}
-      {left != null ? ` · ${left} free checks left today` : ""}
+      {left ? ` · ${left}` : ""}
       {" · "}{facing === "user" ? "front camera" : "back camera"}
     </p>
   );
@@ -731,17 +732,18 @@ function AIKeyCard({ s, update }) {
     <div className="card keycard">
       <div className="row">
         <span className="round lime-soft"><KeyRound size={20} /></span>
-        <div><b>{s.geminiKey ? "Real AI is on" : "Real AI is off (demo examples)"}</b>
-          <small>The AI understands the camera and the sound. Paste your own free key from Google AI Studio. It's saved only on this phone and sent only to Google.</small></div>
+        <div><b>{s.geminiKey ? `Real AI is on${isOpenRouter(s.geminiKey) ? " · OpenRouter (paid)" : " · Gemini (free)"}` : "Real AI is off (demo examples)"}</b>
+          <small>The AI understands the camera and the sound. Paste a free Gemini key (Google AI Studio, about 100 checks a day) or a paid OpenRouter key (starts with sk-or-). It's saved only on this phone and sent only to that service.</small></div>
       </div>
-      <input type="password" autoComplete="off" spellCheck={false} placeholder="Gemini API key" aria-label="Gemini API key"
+      <input type="password" autoComplete="off" spellCheck={false} placeholder="Gemini or OpenRouter key" aria-label="Gemini API key"
         value={draft} onChange={(e) => { setDraft(e.target.value); setTest(null); }}
         onPaste={(e) => { const t = e.clipboardData.getData("text").trim(); if (t) { e.preventDefault(); setDraft(t); setTimeout(() => save(t), 0); } }} />
       {draft.trim() && draft.trim() !== s.geminiKey && test === null && <p className="ai-note bad">Not saved yet: press “Save &amp; test”.</p>}
       <div className="row-btns">
         <button className="btn mini lime" onClick={save} disabled={test === "…"}>{test === "…" ? "Checking…" : "Save & test"}</button>
         {s.geminiKey && <button className="btn mini ghost" onClick={() => { setDraft(""); update({ geminiKey: "" }); setTest(null); }}>Remove</button>}
-        <a className="btn mini ghost" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a free key <ExternalLink size={12} /></a>
+        <a className="btn mini ghost" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Free Gemini key <ExternalLink size={12} /></a>
+        <a className="btn mini ghost" href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">OpenRouter key <ExternalLink size={12} /></a>
       </div>
       {test && test !== "…" && <p className={`ai-note ${test.ok ? "ok" : "bad"}`}>{test.text}</p>}
       {s.geminiKey && <AiLogView />}
@@ -759,7 +761,7 @@ function AiLogView() {
       {open && (aiLog.length === 0 ? <p className="ai-note">No AI calls yet. Open Live for a few seconds.</p> :
         aiLog.map((e, k) => (
           <div key={k} className="ailog-row">
-            <small className="mono">{e.at.toLocaleTimeString()} · {e.tag} · {e.model} · {e.images} pic{e.sound ? " + sound" : ""} · {e.ms} ms{e.finish ? " · " + e.finish : ""}</small>
+            <small className="mono">{e.at.toLocaleTimeString()} · {e.tag} · {e.model} · {e.images} pic{e.sound ? " + sound" : ""} · {e.ms} ms{e.finish ? " · " + e.finish : ""}{e.cost != null ? ` · $${e.cost.toFixed(4)}` : ""}</small>
             <code className={e.error ? "bad" : ""}>{e.error || e.reply || "(empty answer)"}</code>
           </div>
         )))}

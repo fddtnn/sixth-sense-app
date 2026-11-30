@@ -1,5 +1,5 @@
-// Real AI: Google Gemini, called straight from the phone with the user's own API key
-// (free key from Google AI Studio, saved only on this phone). Nothing goes through our server.
+// Real AI: Google Gemini, called straight from the phone with the user's own key: a free Google AI
+// Studio key, or a paid OpenRouter key (same Gemini models). Saved only on this phone; no server of ours.
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 export class AIError extends Error {
@@ -121,6 +121,7 @@ function parseJson(text) {
 
 /* ---- one request: text + images (+ sound), JSON answer ---- */
 export async function ask(key, { system, parts, json = true, history = [], tag = "" }) {
+  if (isOpenRouter(key)) return askOR(key, { system, parts, json, history, tag });
   const images = parts.filter((p) => p.inlineData?.mimeType?.startsWith("image/")).length;
   const sound = parts.some((p) => p.inlineData?.mimeType?.startsWith("audio/"));
   const t0 = performance.now();
@@ -168,7 +169,9 @@ export async function ask(key, { system, parts, json = true, history = [], tag =
 }
 
 export async function checkKey(key) {
-  const model = await pickModel(key.trim());
+  const k = key.trim();
+  if (isOpenRouter(k)) { await orCall(k, "key"); return "OpenRouter, paid · " + OR_MODELS[0].replace(/^google\//, ""); }
+  const model = await pickModel(k);
   return model;
 }
 
@@ -228,4 +231,112 @@ Already said (don't repeat unless it was signed again): ${recent.join(" | ") || 
 export function chatSystem({ modeName, sosReady, earbuds, recent }) {
   return `You are the AI chatbot inside 6th Sense, an app (with earbuds, a camera and a speaker) that helps people who can't hear, can't see, can't recognize danger, or don't understand sign language. The user is in ${modeName}. Modes: Mode 1 turns sounds and gestures into text in a hologram; Mode 2 turns the world and danger into sound in the earbuds; Mode 3 turns sign language into sound and helps answer (gestures to use, or the answer shown as a hologram). SOS: shake the phone or press the button to send a custom message and live location to a custom number (${sosReady ? "set up" : "not set up yet, in the SOS tab"}). Earbuds: ${earbuds ? "paired" : "not connected (the app only works with the earbuds in)"}. Recent things the app noticed: ${recent.join(" | ") || "none"}.
 If a camera picture is attached, use it to answer questions about what is around the user. Answer in 1-3 short sentences, plain text, in the user's language. Never invent what you cannot see.`;
+}
+
+/* ================= OpenRouter (paid, pay-as-you-go; same Gemini models) =================
+   Keys start with "sk-or-". Called straight from the phone, like Gemini. */
+export const isOpenRouter = (key) => /^sk-or-/i.test((key || "").trim());
+const OR = "https://openrouter.ai/api/v1";
+// best first; OpenRouter moves to the next one by itself if a model is busy
+export const OR_MODELS = ["google/gemini-3.8-flash", "google/gemini-3.6-flash", "google/gemini-3.5-flash-lite"];
+let spent = 0; // dollars spent by this app since it was opened (from OpenRouter's own cost numbers)
+
+async function orCall(key, path, body) {
+  let r;
+  try {
+    r = await fetch(`${OR}/${path}`, {
+      method: body ? "POST" : "GET",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "X-Title": "6th Sense",
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch { throw new AIError("network", "No internet connection to the AI."); }
+  const j = await r.json().catch(() => ({}));
+  const msg = j?.error?.message || (r.ok ? "" : `AI error ${r.status}`);
+  if (!r.ok || j?.error) {
+    if (r.status === 401 || r.status === 403) throw new AIError("key", "This OpenRouter key doesn't work. Check it in Settings.");
+    if (r.status === 402) throw new AIError("credits", "Your OpenRouter balance is empty (or the key's credit limit is reached). Add credits at openrouter.ai.");
+    if (r.status === 429) throw new AIError("quota", "Too many requests right now. Retrying in a moment…");
+    if (r.status >= 500 || /overloaded|unavailable|high demand/i.test(msg)) throw new AIError("busy", msg);
+    throw new AIError("other", msg);
+  }
+  return j;
+}
+
+function toContent(parts) {
+  return parts.map((p) => {
+    if (p.text != null) return { type: "text", text: p.text };
+    const { mimeType, data } = p.inlineData || {};
+    if (mimeType?.startsWith("image/")) return { type: "image_url", image_url: { url: `data:${mimeType};base64,${data}` } };
+    if (mimeType?.startsWith("audio/")) return { type: "input_audio", input_audio: { data, format: "wav" } };
+    return null;
+  }).filter(Boolean);
+}
+
+async function askOR(key, { system, parts, json, history, tag }) {
+  const images = parts.filter((p) => p.inlineData?.mimeType?.startsWith("image/")).length;
+  const sound = parts.some((p) => p.inlineData?.mimeType?.startsWith("audio/"));
+  const t0 = performance.now();
+  const messages = [
+    ...(system ? [{ role: "system", content: system }] : []),
+    ...history.map((h) => ({ role: h.role === "model" ? "assistant" : "user", content: (h.parts || []).map((p) => p.text || "").join("") })),
+    { role: "user", content: toContent(parts) },
+  ];
+  const body = (extras) => ({
+    model: OR_MODELS[0], models: OR_MODELS, messages,
+    max_tokens: 4096, temperature: 0.4, usage: { include: true },
+    ...(extras ? { reasoning: { effort: "low" }, ...(json ? { response_format: { type: "json_object" } } : {}) } : {}),
+  });
+  let j;
+  try {
+    try { j = await orCall(key, "chat/completions", body(true)); }
+    catch (e) {
+      if (e.kind === "other" && /response_format|reasoning|json/i.test(e.message)) j = await orCall(key, "chat/completions", body(false));
+      else throw e;
+    }
+  } catch (e) {
+    log({ tag, model: OR_MODELS[0], images, sound, ms: Math.round(performance.now() - t0), error: e.message });
+    throw e;
+  }
+  const ch = j.choices?.[0];
+  const c = ch?.message?.content;
+  const text = (Array.isArray(c) ? c.map((x) => x.text || "").join("") : c || "").trim();
+  const cost = Number(j.usage?.cost);
+  if (Number.isFinite(cost)) spent += cost;
+  log({ tag, model: (j.model || OR_MODELS[0]).replace(/^google\//, ""), images, sound, ms: Math.round(performance.now() - t0),
+    finish: ch?.finish_reason || "none", reply: text.slice(0, 400), cost: Number.isFinite(cost) ? cost : undefined });
+  if (!text && ch?.finish_reason !== "stop") throw new AIError("other", `The AI gave no answer (${ch?.finish_reason || "none"}).`);
+  if (!json) return text;
+  const out = parseJson(text);
+  if (Array.isArray(out)) return { events: out };
+  return out || {};
+}
+
+async function orBalance(key) {
+  try {
+    const j = await orCall(key, "credits");
+    const d = j.data || {};
+    if (d.total_credits != null) return Math.max(0, d.total_credits - (d.total_usage || 0));
+  } catch {}
+  try {
+    const j = await orCall(key, "key");
+    const d = j.data || {};
+    if (d.limit_remaining != null) return d.limit_remaining;
+  } catch {}
+  return null;
+}
+
+/* ---- what the live screen shows about the budget ---- */
+export async function budgetText(key) {
+  if (!key) return null;
+  if (isOpenRouter(key)) {
+    const b = await orBalance(key);
+    const s = spent > 0 ? ` · this session $${spent.toFixed(3)}` : "";
+    return b == null ? (s ? s.slice(3) : null) : `$${b.toFixed(2)} left${s}`;
+  }
+  const n = await remainingToday(key);
+  return n == null ? null : `${n} free checks left today`;
 }

@@ -62,6 +62,29 @@ function mockGemini(url, method, headers, body) {
   return [404, { error: { message: "unknown" } }];
 }
 
+/* ---------------- mock OpenRouter ---------------- */
+const orSeen = { calls: [], balance: 0 };
+let orEmpty = false;
+function mockOpenRouter(url, method, headers, body) {
+  const auth = headers.Authorization || headers.authorization || "";
+  if (!/Bearer sk-or-test/.test(auth)) return [401, { error: { code: 401, message: "No auth credentials found" } }];
+  if (/\/credits$/.test(url)) { orSeen.balance++; return [200, { data: { total_credits: 5, total_usage: 0.5 } }]; }
+  if (/\/key$/.test(url)) return [200, { data: { label: "test", usage: 0.5, limit: null } }];
+  if (/\/chat\/completions$/.test(url)) {
+    if (orEmpty) return [402, { error: { code: 402, message: "Insufficient credits" } }];
+    const j = JSON.parse(body);
+    const sys = j.messages.find((m) => m.role === "system")?.content || "";
+    const user = j.messages.at(-1).content;
+    const kind = /AI chatbot/.test(sys) ? "chat" : /can't hear/.test(sys) ? "m1" : /eyes of/.test(sys) ? "m2" : /uses sign language/.test(sys) ? "m3" : "?";
+    orSeen.calls.push({ kind, model: j.model, models: j.models, effort: j.reasoning?.effort, rf: j.response_format?.type,
+      imgs: user.filter((c) => c.type === "image_url" && /^data:image\/jpeg;base64,/.test(c.image_url.url)).length,
+      audio: user.filter((c) => c.type === "input_audio" && c.input_audio.format === "wav").length });
+    const content = kind === "m1" ? JSON.stringify({ events: [{ kind: "gesture", text: "He is giving a thumbs up (OK)." }] }) : kind === "chat" ? "OpenRouter answer." : "{}";
+    return [200, { model: "google/gemini-3.6-flash", choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }], usage: { prompt_tokens: 3000, completion_tokens: 80, cost: 0.00261 } }];
+  }
+  return [404, { error: { message: "unknown" } }];
+}
+
 /* ---------------- CDP plumbing ---------------- */
 let ws, id = 0; const pending = new Map(); const logs = [];
 async function connect() {
@@ -76,7 +99,7 @@ async function connect() {
       const { requestId, request } = m.params;
       const cors = [
         { name: "Access-Control-Allow-Origin", value: new URL(APP).origin },
-        { name: "Access-Control-Allow-Headers", value: "content-type,x-goog-api-key" },
+        { name: "Access-Control-Allow-Headers", value: "content-type,x-goog-api-key,authorization,x-title" },
         { name: "Access-Control-Allow-Methods", value: "GET,POST,OPTIONS" },
         { name: "Content-Type", value: "application/json" },
       ];
@@ -84,7 +107,7 @@ async function connect() {
       let body = request.postData || "";
       if (!body && request.postDataEntries) body = request.postDataEntries.map((e) => Buffer.from(e.bytes || "", "base64").toString()).join("");
       let code, json;
-      try { [code, json] = mockGemini(request.url, request.method, request.headers, body); } catch (e) { code = 500; json = { error: { message: String(e) } }; logs.push("mock error: " + e); }
+      try { [code, json] = /openrouter\.ai/.test(request.url) ? mockOpenRouter(request.url, request.method, request.headers, body) : mockGemini(request.url, request.method, request.headers, body); } catch (e) { code = 500; json = { error: { message: String(e) } }; logs.push("mock error: " + e); }
       send("Fetch.fulfillRequest", { requestId, responseCode: code, responseHeaders: cors, body: Buffer.from(JSON.stringify(json)).toString("base64") });
     }
     else if (m.method === "Runtime.consoleAPICalled" && (m.params.type === "error" || m.params.type === "warning")) logs.push(m.params.type + ": " + m.params.args.map((a) => a.value ?? a.description).join(" "));
@@ -124,7 +147,7 @@ window.SpeechRecognition = FakeSR; window.webkitSpeechRecognition = FakeSR;`;
 try {
   await connect();
   await send("Runtime.enable"); await send("Page.enable");
-  await send("Fetch.enable", { patterns: [{ urlPattern: "https://generativelanguage.googleapis.com/*", requestStage: "Request" }] });
+  await send("Fetch.enable", { patterns: [{ urlPattern: "https://generativelanguage.googleapis.com/*", requestStage: "Request" }, { urlPattern: "https://openrouter.ai/*", requestStage: "Request" }] });
   await send("Page.addScriptToEvaluateOnNewDocument", { source: FAKE_SR });
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await send("Browser.grantPermissions", { origin: new URL(APP).origin, permissions: ["geolocation", "videoCapture", "audioCapture"] });
@@ -199,6 +222,25 @@ try {
   check("AI log shows the real replies", (await text()).toLowerCase().includes("mode 1 · gemini-9.9-flash") && (await text()).includes("A car horn is honking"));
   await shot("ai-log");
   check("model list fetched once (cached)", seen.models === 1, "models=" + seen.models);
+  const genBefore = seen.gen.length;
+
+  // ---- OpenRouter (paid) key ----
+  await type('input[aria-label="Gemini API key"]', "sk-or-test-123"); await click("Save & test");
+  check("OpenRouter key accepted", await waitFor("document.body.innerText.includes('Real AI is on (OpenRouter, paid')", 6000));
+  check("settings says OpenRouter (paid)", (await text()).includes("OpenRouter (paid)"));
+  await click("Mode 1"); await click("Live");
+  check("OpenRouter: gesture shown in hologram", await waitFor("document.body.innerText.includes('He is giving a thumbs up (OK).')", 12000));
+  check("OpenRouter: balance + session cost shown", await waitFor("/\\$4\\.50 left · this session \\$0\\.00/.test(document.body.innerText)", 8000));
+  await shot("live-openrouter");
+  const oc = orSeen.calls.find((c) => c.kind === "m1");
+  check("OpenRouter request: 3 pictures + WAV, low reasoning, JSON, model fallbacks", !!oc && oc.imgs === 3 && oc.audio === 1 && oc.effort === "low" && oc.rf === "json_object" && oc.model === "google/gemini-3.8-flash" && oc.models?.length === 3, JSON.stringify(oc));
+  check("no Gemini calls once OpenRouter key is set", !seen.gen.slice(-1)[0] || seen.gen.length === genBefore, "gemini calls after: " + (seen.gen.length - genBefore));
+  orEmpty = true;
+  await click("Check now").catch(() => {});
+  check("empty OpenRouter balance is reported", await waitFor("document.body.innerText.includes('OpenRouter balance is empty')", 8000));
+  orEmpty = false;
+  await click("Settings"); await click("Show AI log");
+  check("AI log shows cost per check", /\$0\.0026/.test(await text()));
 } catch (e) {
   results.push("ERROR " + e.message);
   try { await shot("error"); } catch {}
