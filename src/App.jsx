@@ -76,7 +76,7 @@ function Welcome({ onNext }) {
   return (
     <div className="screen welcome">
       <div className="hero">
-        <img src={import.meta.env.BASE_URL + "hero-earbuds.jpg"} alt="6th Sense earbuds" onError={(e) => { e.currentTarget.style.display = "none"; }} />
+        <img src={import.meta.env.BASE_URL + "logo-6sense.webp"} alt="6 sense logo" onError={(e) => { e.currentTarget.style.display = "none"; }} />
         <span className="tag lime t1">EARBUDS + APP</span>
         <span className="tag purple t2">INCLUSIVE</span>
         <Sparkles className="spark s1" size={22} />
