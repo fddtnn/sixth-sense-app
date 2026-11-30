@@ -24,7 +24,7 @@ const proc = spawn(CHROME, [
 
 /* ---------------- mock Gemini ---------------- */
 const seen = { models: 0, gen: [], badKey: 0 };
-let quotaOnce = false;
+let quotaOnce = false, busyOnce = false;
 function mockGemini(url, method, headers, body) {
   const key = headers["x-goog-api-key"] || headers["X-Goog-Api-Key"];
   if (key === "bad-key") { seen.badKey++; return [400, { error: { code: 400, message: "API key not valid. Please pass a valid API key.", details: [{ reason: "API_KEY_INVALID" }] } }]; }
@@ -47,6 +47,7 @@ function mockGemini(url, method, headers, body) {
     const wavOk = wav ? Buffer.from(wav.inlineData.data, "base64").subarray(0, 4).toString() === "RIFF" : false;
     const kind = /AI chatbot/.test(sys) ? "chat" : /can.t hear/.test(sys) ? "m1" : /eyes of/.test(sys) ? "m2" : /uses sign language/.test(sys) ? "m3" : "?";
     seen.gen.push({ kind, model: url.match(/models\/([^:]+)/)[1], imgs: imgs.length, wav: !!wav, wavOk, json: j.generationConfig?.responseMimeType, thinking: j.generationConfig?.thinkingConfig, maxTok: j.generationConfig?.maxOutputTokens, text: parts[0].text, history: j.contents.length - 1 });
+    if (kind === "m1" && !busyOnce) { busyOnce = true; return [503, { error: { code: 503, status: "UNAVAILABLE", message: "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later." } }]; }
     if (kind === "m2" && !quotaOnce) { quotaOnce = true; return [429, { error: { code: 429, message: "Resource exhausted" } }]; }
     const reply = {
       m1: { events: [{ kind: "danger", text: "A car horn is honking on your left." }, { kind: "gesture", text: "The man is waving at you." }] },
@@ -147,6 +148,7 @@ try {
   await sleep(300); await shot("live-mode1-real");
   const m1 = seen.gen.find((g) => g.kind === "m1");
   check("mode 1 request: 3 pictures + WAV sound, JSON, right model", !!m1 && m1.imgs === 3 && m1.wav && m1.wavOk && m1.json === "application/json" && m1.model === "gemini-9.9-flash", JSON.stringify(m1 && { imgs: m1.imgs, wav: m1.wav, wavOk: m1.wavOk, model: m1.model }));
+  check("busy model (503) -> switches to the next model by itself", seen.gen.some((g) => g.kind === "m1" && g.model === "gemini-9.9-flash-lite"), seen.gen.filter((g) => g.kind === "m1").map((g) => g.model).join(","));
   check("low thinking + big token budget (empty-answer fix)", !!m1 && m1.thinking?.thinkingLevel === "low" && m1.maxTok >= 4096, JSON.stringify(m1 && { t: m1.thinking, max: m1.maxTok }));
   check("mode 1 prompt says captions handle speech", !!m1 && /Do NOT transcribe speech/.test(m1.text));
   check("no demo examples while real AI is on", !(await text()).includes("A dog is barking nearby"));

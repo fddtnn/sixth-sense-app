@@ -20,6 +20,8 @@ async function call(key, path, body) {
     const msg = j?.error?.message || `AI error ${r.status}`;
     const reason = JSON.stringify(j?.error?.details || "");
     if (r.status === 429) throw new AIError("quota", "The free AI limit was reached. Retrying in a moment…");
+    if (r.status === 503 || r.status === 404 || r.status === 500 || /high demand|overloaded|no longer available|UNAVAILABLE/i.test(msg))
+      throw new AIError("busy", msg);
     if (/API_KEY|API key/i.test(reason + msg) || r.status === 401 || r.status === 403) throw new AIError("key", "This Gemini key doesn't work. Check it in Settings.");
     throw new AIError("other", msg);
   }
@@ -39,18 +41,30 @@ export function scoreModel(name) {
   if (/-\d{3}$|-\d{2}-\d{4}$/.test(n)) s -= 1; // pinned versions after the alias
   return s;
 }
-export async function pickModel(key) {
+export async function listModels(key) {
   if (modelCache.has(key)) return modelCache.get(key);
   const p = (async () => {
     const j = await call(key, "models?pageSize=200");
     const ok = (j.models || []).filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"));
-    const best = ok.map((m) => [m.name, scoreModel(m.name)]).filter(([, s]) => s >= 0).sort((a, b) => b[1] - a[1])[0];
-    if (!best) throw new AIError("other", "No Gemini model available for this key.");
-    return best[0].replace(/^models\//, "");
+    const ranked = ok.map((m) => [m.name.replace(/^models\//, ""), scoreModel(m.name)]).filter(([, s]) => s >= 0).sort((a, b) => b[1] - a[1]).map(([n]) => n);
+    if (!ranked.length) throw new AIError("other", "No Gemini model available for this key.");
+    return { ranked, i: 0 };
   })();
   modelCache.set(key, p);
   p.catch(() => modelCache.delete(key));
   return p;
+}
+export async function pickModel(key) {
+  const m = await listModels(key);
+  return m.ranked[m.i];
+}
+// the model is overloaded or gone: use the next best one (comes back to the best after a while)
+async function nextModel(key, failed) {
+  const m = await listModels(key);
+  if (m.ranked[m.i] === failed) m.i = (m.i + 1) % m.ranked.length;
+  clearTimeout(m.reset);
+  m.reset = setTimeout(() => { m.i = 0; }, 10 * 60 * 1000);
+  return m.ranked[m.i];
 }
 
 /* ---- AI log: the last calls, shown in Settings so anyone can see what the AI really answered ---- */
@@ -84,7 +98,6 @@ function parseJson(text) {
 
 /* ---- one request: text + images (+ sound), JSON answer ---- */
 export async function ask(key, { system, parts, json = true, history = [], tag = "" }) {
-  const model = await pickModel(key);
   const images = parts.filter((p) => p.inlineData?.mimeType?.startsWith("image/")).length;
   const sound = parts.some((p) => p.inlineData?.mimeType?.startsWith("audio/"));
   const t0 = performance.now();
@@ -97,13 +110,23 @@ export async function ask(key, { system, parts, json = true, history = [], tag =
       ...(thinking ? { thinkingConfig: thinking } : {}),
     },
   });
-  let j;
-  try {
-    const th = thinkingFor(model);
-    try { j = await call(key, `models/${model}:generateContent`, body(th)); }
+  let j, model = await pickModel(key);
+  const once = async (m) => {
+    const th = thinkingFor(m);
+    try { return await call(key, `models/${m}:generateContent`, body(th)); }
     catch (e) {
-      if (th && e.kind === "other" && /think/i.test(e.message)) { noThinking.add(model); j = await call(key, `models/${model}:generateContent`, body(undefined)); }
-      else throw e;
+      if (th && e.kind === "other" && /think/i.test(e.message)) { noThinking.add(m); return await call(key, `models/${m}:generateContent`, body(undefined)); }
+      throw e;
+    }
+  };
+  try {
+    for (let tries = 0; ; tries++) {
+      try { j = await once(model); break; }
+      catch (e) {
+        if (e.kind !== "busy" || tries >= 3) throw e;
+        log({ tag, model, images, sound, ms: Math.round(performance.now() - t0), error: "busy, switching model: " + e.message });
+        model = await nextModel(key, model);
+      }
     }
   } catch (e) {
     log({ tag, model, images, sound, ms: Math.round(performance.now() - t0), error: e.message });
