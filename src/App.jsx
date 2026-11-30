@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import {
   Ear, Eye, Hand, ShieldAlert, Camera, Volume2, Sparkles, ChevronRight, ChevronLeft, Check,
-  Radio, MessageCircle, Settings as Cog, Bluetooth, Send, MapPin, Smartphone, Info, X, Mic, KeyRound, ExternalLink,
+  Radio, MessageCircle, Settings as Cog, Bluetooth, Send, MapPin, Smartphone, Info, X, Mic, KeyRound, ExternalLink, SwitchCamera,
 } from "lucide-react";
 import {
   TAGLINE, REQUIREMENT, WHO_FOR, HOW, MODES, SOS, ABOUT, CONCLUSION,
@@ -11,7 +11,7 @@ import {
   useSettings, useEarbuds, useCamera, askCameraPermission, speak, stopSpeaking,
   useShake, askMotionPermission, getLocation, useCaptions, listenOnce, snapshot, speechSupported,
 } from "./device.js";
-import { ask, grabFrame, grabFrames, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey } from "./ai.js";
+import { ask, grabFrame, grabFrames, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey, aiLog, onAiLog } from "./ai.js";
 
 const MODE_ICON = { 1: Ear, 2: Eye, 3: Hand };
 
@@ -291,7 +291,9 @@ function Live({ s, earbuds, onEvent }) {
   const ModeIcon = MODE_ICON[s.mode];
   const active = earbuds.connected;
   const realAI = !!s.geminiKey;
-  const { videoRef, state, level, getWav } = useCamera(active);
+  const [facing, setFacing] = useState("environment");
+  const { videoRef, state, level, getWav } = useCamera(active, facing);
+  const [lastCheck, setLastCheck] = useState(null); // { at, found }
   const [events, setEvents] = useState([]);
   const [step, setStep] = useState(-1);         // pipeline highlight 0..2
   const [reply, setReply] = useState(null);     // Mode 3 answer helper
@@ -335,23 +337,29 @@ function Live({ s, earbuds, onEvent }) {
         const v = videoRef.current;
         if (s.mode === 1) {
           const p = mode1Prompt({ translateGestures: s.translateGestures, captionsOn: captionsOn.current, recent: recent.current });
-          const r = await ask(key, { system: p.system, parts: [{ text: p.text }, grabFrame(v), audioPart(getWav())].filter(Boolean) });
+          const frames = s.translateGestures ? await grabFrames(v, 3, 400) : [grabFrame(v)];
+          const r = await ask(key, { tag: "Mode 1", system: p.system, parts: [{ text: p.text }, ...frames, audioPart(getWav())].filter(Boolean) });
           if (!alive) return;
+          let found = 0;
           for (const e of (Array.isArray(r.events) ? r.events : []).slice(0, 3)) {
-            if (!e?.text || !["danger", "sound", "gesture"].includes(e.kind)) continue;
-            if (e.kind === "gesture" && !s.translateGestures) continue;
-            push({ kind: e.kind, text: String(e.text), ai: true });
+            const kind = String(e?.kind || "").toLowerCase();
+            if (!e?.text || !["danger", "sound", "gesture"].includes(kind)) continue;
+            if (kind === "gesture" && !s.translateGestures) continue;
+            push({ kind, text: String(e.text), ai: true }); found++;
           }
+          setLastCheck({ at: Date.now(), found });
         } else if (s.mode === 2) {
           const p = mode2Prompt({ recent: recent.current });
-          const r = await ask(key, { system: p.system, parts: [{ text: p.text }, grabFrame(v), audioPart(getWav())].filter(Boolean) });
+          const r = await ask(key, { tag: "Mode 2", system: p.system, parts: [{ text: p.text }, grabFrame(v), audioPart(getWav())].filter(Boolean) });
           if (!alive) return;
           if (r.say) push({ kind: r.danger ? "danger" : "info", text: String(r.say), ai: true });
+          setLastCheck({ at: Date.now(), found: r.say ? 1 : 0 });
         } else {
           const frames = await grabFrames(v);
           const p = mode3Prompt({ recent: recent.current });
-          const r = await ask(key, { system: p.system, parts: [{ text: p.text }, ...frames, audioPart(getWav())].filter(Boolean) });
+          const r = await ask(key, { tag: "Mode 3", system: p.system, parts: [{ text: p.text }, ...frames, audioPart(getWav())].filter(Boolean) });
           if (!alive) return;
+          setLastCheck({ at: Date.now(), found: r.signed || r.aware ? 1 : 0 });
           if (r.signed) {
             const a = r.answer && r.answer.text ? { text: String(r.answer.text), gestures: (Array.isArray(r.answer.gestures) ? r.answer.gestures : []).map(String).slice(0, 4) } : null;
             push({ kind: "sign", text: String(r.signed), language: r.language || "", answer: a, ai: true });
@@ -368,7 +376,7 @@ function Live({ s, earbuds, onEvent }) {
     };
     timer = setTimeout(loop, 1200);
     return () => { alive = false; clearTimeout(timer); stopSpeaking(); };
-  }, [active, realAI, state, s.mode, s.translateGestures, s.geminiKey, push, getWav, videoRef]);
+  }, [active, realAI, state, s.mode, s.translateGestures, s.geminiKey, push, getWav, videoRef, facing]);
 
   // DEMO (no AI key yet): example interpretations every few seconds
   useEffect(() => {
@@ -404,7 +412,9 @@ function Live({ s, earbuds, onEvent }) {
 
   return (
     <div className="live">
-      <video ref={videoRef} className="cam" playsInline muted />
+      <video ref={videoRef} className={`cam ${facing === "user" ? "mirror" : ""}`} playsInline muted />
+      <button className="flip-btn" aria-label="Switch camera" title="Switch between back and front camera"
+        onClick={() => setFacing((f) => (f === "environment" ? "user" : "environment"))}><SwitchCamera size={18} /></button>
       {state !== "on" && (
         <div className="cam-fallback">
           <Camera size={32} />
@@ -429,6 +439,7 @@ function Live({ s, earbuds, onEvent }) {
         </div>
         {!realAI && <p className="ai-note">Examples only. Add your free Gemini key in Settings to turn on the real AI.</p>}
         {aiStatus?.error && <p className={`ai-note ${aiStatus.kind === "key" ? "bad" : ""}`}>{aiStatus.error}</p>}
+        {realAI && !aiStatus?.error && <AiHeartbeat last={lastCheck} thinking={aiStatus === "thinking"} facing={facing} />}
 
         {s.mode === 1 && <Hologram events={events} level={level} interim={captions.interim} captions={s.captions ? captions.state : "off"} />}
         {s.mode === 2 && <SoundOut events={events} />}
@@ -439,6 +450,18 @@ function Live({ s, earbuds, onEvent }) {
       </div>
       {holo && <HoloForOther text={holo} onClose={() => setHolo(null)} />}
     </div>
+  );
+}
+
+function AiHeartbeat({ last, thinking, facing }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const i = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(i); }, []);
+  const ago = last ? Math.max(0, Math.round((Date.now() - last.at) / 1000)) : null;
+  return (
+    <p className="ai-note">
+      {thinking ? "AI is looking…" : last ? `AI checked ${ago}s ago · ${last.found ? "found something" : "nothing new"}` : "AI starting…"}
+      {" · "}{facing === "user" ? "front camera" : "back camera"}
+    </p>
   );
 }
 
@@ -567,7 +590,7 @@ function Chat({ s, earbuds, lastEvent }) {
       let cam = null;
       if (VISUAL_Q.test(t)) { cam = await snapshot(); const f = cam && grabFrame(cam.video, 640); cam?.stop(); if (f) parts.push(f); }
       const history = msgs.slice(1).slice(-8).map((m) => ({ role: m.me ? "user" : "model", parts: [{ text: m.t }] }));
-      r = await ask(s.geminiKey.trim(), { system: chatSystem({ ...ctx, recent: lastEvent ? [lastEvent] : [] }), parts, history, json: false });
+      r = await ask(s.geminiKey.trim(), { tag: "Chat", system: chatSystem({ ...ctx, recent: lastEvent ? [lastEvent] : [] }), parts, history, json: false });
       if (!r) r = "Sorry, I couldn't answer that. Try again.";
     } catch (e) { r = e.message; }
     setBusy(false);
@@ -665,8 +688,8 @@ function Toggle({ on, onChange, label }) {
 function AIKeyCard({ s, update }) {
   const [draft, setDraft] = useState(s.geminiKey);
   const [test, setTest] = useState(null); // null | "…" | { ok, text }
-  const save = async () => {
-    const k = draft.trim();
+  const save = async (given) => {
+    const k = (typeof given === "string" ? given : draft).trim();
     if (!k) { update({ geminiKey: "" }); setTest(null); return; }
     setTest("…");
     try { const m = await checkKey(k); update({ geminiKey: k }); setTest({ ok: true, text: `Real AI is on (${m}).` }); }
@@ -680,13 +703,34 @@ function AIKeyCard({ s, update }) {
           <small>The AI understands the camera and the sound. Paste your own free key from Google AI Studio. It's saved only on this phone and sent only to Google.</small></div>
       </div>
       <input type="password" autoComplete="off" spellCheck={false} placeholder="Gemini API key" aria-label="Gemini API key"
-        value={draft} onChange={(e) => { setDraft(e.target.value); setTest(null); }} />
+        value={draft} onChange={(e) => { setDraft(e.target.value); setTest(null); }}
+        onPaste={(e) => { const t = e.clipboardData.getData("text").trim(); if (t) { e.preventDefault(); setDraft(t); setTimeout(() => save(t), 0); } }} />
+      {draft.trim() && draft.trim() !== s.geminiKey && test === null && <p className="ai-note bad">Not saved yet: press “Save &amp; test”.</p>}
       <div className="row-btns">
         <button className="btn mini lime" onClick={save} disabled={test === "…"}>{test === "…" ? "Checking…" : "Save & test"}</button>
         {s.geminiKey && <button className="btn mini ghost" onClick={() => { setDraft(""); update({ geminiKey: "" }); setTest(null); }}>Remove</button>}
         <a className="btn mini ghost" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a free key <ExternalLink size={12} /></a>
       </div>
       {test && test !== "…" && <p className={`ai-note ${test.ok ? "ok" : "bad"}`}>{test.text}</p>}
+      {s.geminiKey && <AiLogView />}
+    </div>
+  );
+}
+
+function AiLogView() {
+  const [open, setOpen] = useState(false);
+  const [, setN] = useState(0);
+  useEffect(() => onAiLog(() => setN((x) => x + 1)), []);
+  return (
+    <div className="ailog">
+      <button className="btn mini ghost" onClick={() => setOpen((o) => !o)}>{open ? "Hide" : "Show"} AI log ({aiLog.length})</button>
+      {open && (aiLog.length === 0 ? <p className="ai-note">No AI calls yet. Open Live for a few seconds.</p> :
+        aiLog.map((e, k) => (
+          <div key={k} className="ailog-row">
+            <small className="mono">{e.at.toLocaleTimeString()} · {e.tag} · {e.model} · {e.images} pic{e.sound ? " + sound" : ""} · {e.ms} ms{e.finish ? " · " + e.finish : ""}</small>
+            <code className={e.error ? "bad" : ""}>{e.error || e.reply || "(empty answer)"}</code>
+          </div>
+        )))}
     </div>
   );
 }

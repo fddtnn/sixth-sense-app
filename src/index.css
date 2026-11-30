@@ -295,3 +295,11 @@ p { margin: 0; line-height: 1.5; }
 .composer.inline { padding: 0; }
 .composer.inline input { height: 40px; }
 .composer.inline .round { width: 40px; height: 40px; }
+.live .cam.mirror { transform: scaleX(-1); }
+.flip-btn { position: absolute; z-index: 3; right: 14px; top: 92px; width: 40px; height: 40px; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; border: 1px solid rgba(255,255,255,.25); }
+.ailog { display: flex; flex-direction: column; gap: 8px; }
+.ailog .btn { align-self: flex-start; }
+.ailog-row { background: var(--card-2); border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.ailog-row small { font-size: 10px; color: var(--muted); }
+.ailog-row code { font-size: 11.5px; white-space: pre-wrap; word-break: break-word; color: var(--text); }
+.ailog-row code.bad { color: var(--danger); }

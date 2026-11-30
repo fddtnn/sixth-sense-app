@@ -46,7 +46,7 @@ function mockGemini(url, method, headers, body) {
     const wav = parts.find((p) => p.inlineData?.mimeType === "audio/wav");
     const wavOk = wav ? Buffer.from(wav.inlineData.data, "base64").subarray(0, 4).toString() === "RIFF" : false;
     const kind = /AI chatbot/.test(sys) ? "chat" : /can.t hear/.test(sys) ? "m1" : /eyes of/.test(sys) ? "m2" : /uses sign language/.test(sys) ? "m3" : "?";
-    seen.gen.push({ kind, model: url.match(/models\/([^:]+)/)[1], imgs: imgs.length, wav: !!wav, wavOk, json: j.generationConfig?.responseMimeType, text: parts[0].text, history: j.contents.length - 1 });
+    seen.gen.push({ kind, model: url.match(/models\/([^:]+)/)[1], imgs: imgs.length, wav: !!wav, wavOk, json: j.generationConfig?.responseMimeType, thinking: j.generationConfig?.thinkingConfig, maxTok: j.generationConfig?.maxOutputTokens, text: parts[0].text, history: j.contents.length - 1 });
     if (kind === "m2" && !quotaOnce) { quotaOnce = true; return [429, { error: { code: 429, message: "Resource exhausted" } }]; }
     const reply = {
       m1: { events: [{ kind: "danger", text: "A car horn is honking on your left." }, { kind: "gesture", text: "The man is waving at you." }] },
@@ -146,7 +146,8 @@ try {
   check("AI danger + gesture in hologram", await waitFor("document.body.innerText.includes('A car horn is honking on your left.')", 10000));
   await sleep(300); await shot("live-mode1-real");
   const m1 = seen.gen.find((g) => g.kind === "m1");
-  check("mode 1 request: 1 picture + WAV sound, JSON, right model", !!m1 && m1.imgs === 1 && m1.wav && m1.wavOk && m1.json === "application/json" && m1.model === "gemini-9.9-flash", JSON.stringify(m1 && { imgs: m1.imgs, wav: m1.wav, wavOk: m1.wavOk, model: m1.model }));
+  check("mode 1 request: 3 pictures + WAV sound, JSON, right model", !!m1 && m1.imgs === 3 && m1.wav && m1.wavOk && m1.json === "application/json" && m1.model === "gemini-9.9-flash", JSON.stringify(m1 && { imgs: m1.imgs, wav: m1.wav, wavOk: m1.wavOk, model: m1.model }));
+  check("low thinking + big token budget (empty-answer fix)", !!m1 && m1.thinking?.thinkingLevel === "low" && m1.maxTok >= 4096, JSON.stringify(m1 && { t: m1.thinking, max: m1.maxTok }));
   check("mode 1 prompt says captions handle speech", !!m1 && /Do NOT transcribe speech/.test(m1.text));
   check("no demo examples while real AI is on", !(await text()).includes("A dog is barking nearby"));
 
@@ -189,6 +190,9 @@ try {
   check("chat keeps the conversation, no picture for non-visual question", !!ch2 && ch2.history >= 2 && ch2.imgs === 0, JSON.stringify(ch2 && { history: ch2.history, imgs: ch2.imgs }));
   await shot("chat-real");
 
+  await click("Settings"); await click("Show AI log");
+  check("AI log shows the real replies", (await text()).toLowerCase().includes("mode 1 · gemini-9.9-flash") && (await text()).includes("A car horn is honking"));
+  await shot("ai-log");
   check("model list fetched once (cached)", seen.models === 1, "models=" + seen.models);
 } catch (e) {
   results.push("ERROR " + e.message);

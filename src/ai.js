@@ -53,17 +53,71 @@ export async function pickModel(key) {
   return p;
 }
 
+/* ---- AI log: the last calls, shown in Settings so anyone can see what the AI really answered ---- */
+export const aiLog = [];
+const logListeners = new Set();
+export function onAiLog(fn) { logListeners.add(fn); return () => logListeners.delete(fn); }
+function log(entry) {
+  aiLog.unshift({ at: new Date(), ...entry });
+  aiLog.length = Math.min(aiLog.length, 15);
+  logListeners.forEach((f) => f());
+}
+
+// Newer Gemini models "think" before answering, and that thinking uses the same token budget:
+// with a small budget the visible answer came back EMPTY. Keep thinking low and the budget big.
+const noThinking = new Set(); // models that refuse a thinking setting
+function thinkingFor(model) {
+  if (noThinking.has(model)) return undefined;
+  const v = parseFloat((model.match(/^gemini-(\d+(?:\.\d+)?)/) || [])[1] || "0");
+  if (v >= 3) return { thinkingLevel: "low" };
+  if (v >= 2.5 && !/pro/.test(model)) return { thinkingBudget: 0 };
+  return undefined;
+}
+
+function parseJson(text) {
+  const t = text.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
+  try { return JSON.parse(t); } catch {}
+  const m = t.match(/[[{][\s\S]*[\]}]/); // JSON inside extra words
+  if (m) { try { return JSON.parse(m[0]); } catch {} }
+  return null;
+}
+
 /* ---- one request: text + images (+ sound), JSON answer ---- */
-export async function ask(key, { system, parts, json = true, history = [] }) {
+export async function ask(key, { system, parts, json = true, history = [], tag = "" }) {
   const model = await pickModel(key);
-  const j = await call(key, `models/${model}:generateContent`, {
+  const images = parts.filter((p) => p.inlineData?.mimeType?.startsWith("image/")).length;
+  const sound = parts.some((p) => p.inlineData?.mimeType?.startsWith("audio/"));
+  const t0 = performance.now();
+  const body = (thinking) => ({
     systemInstruction: system ? { parts: [{ text: system }] } : undefined,
     contents: [...history, { role: "user", parts }],
-    generationConfig: { temperature: 0.3, maxOutputTokens: 800, ...(json ? { responseMimeType: "application/json" } : {}) },
+    generationConfig: {
+      temperature: 0.4, maxOutputTokens: 4096,
+      ...(json ? { responseMimeType: "application/json" } : {}),
+      ...(thinking ? { thinkingConfig: thinking } : {}),
+    },
   });
-  const text = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("").trim();
+  let j;
+  try {
+    const th = thinkingFor(model);
+    try { j = await call(key, `models/${model}:generateContent`, body(th)); }
+    catch (e) {
+      if (th && e.kind === "other" && /think/i.test(e.message)) { noThinking.add(model); j = await call(key, `models/${model}:generateContent`, body(undefined)); }
+      else throw e;
+    }
+  } catch (e) {
+    log({ tag, model, images, sound, ms: Math.round(performance.now() - t0), error: e.message });
+    throw e;
+  }
+  const cand = j.candidates?.[0];
+  const text = (cand?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || "").join("").trim();
+  const finish = cand?.finishReason || (j.promptFeedback?.blockReason ? "BLOCKED " + j.promptFeedback.blockReason : "none");
+  log({ tag, model, images, sound, ms: Math.round(performance.now() - t0), finish, reply: text.slice(0, 400) });
+  if (!text && finish !== "STOP") throw new AIError("other", `The AI gave no answer (${finish}).`);
   if (!json) return text;
-  try { return JSON.parse(text.replace(/^```(json)?|```$/g, "")); } catch { return {}; }
+  const out = parseJson(text);
+  if (Array.isArray(out)) return { events: out };
+  return out || {};
 }
 
 export async function checkKey(key) {
@@ -73,33 +127,33 @@ export async function checkKey(key) {
 
 /* ---- media helpers ---- */
 const canvas = typeof document !== "undefined" ? document.createElement("canvas") : null;
-export function grabFrame(video, width = 512) {
+export function grabFrame(video, width = 640) {
   if (!video || !video.videoWidth) return null;
   const h = Math.round((video.videoHeight / video.videoWidth) * width);
   canvas.width = width; canvas.height = h;
   canvas.getContext("2d").drawImage(video, 0, 0, width, h);
-  return { inlineData: { mimeType: "image/jpeg", data: canvas.toDataURL("image/jpeg", 0.6).split(",")[1] } };
+  return { inlineData: { mimeType: "image/jpeg", data: canvas.toDataURL("image/jpeg", 0.75).split(",")[1] } };
 }
 export function audioPart(wavBase64) {
   return wavBase64 ? { inlineData: { mimeType: "audio/wav", data: wavBase64 } } : null;
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-export async function grabFrames(video, n = 6, gapMs = 330, width = 384) {
+export async function grabFrames(video, n = 6, gapMs = 350, width = 640) {
   const out = [];
   for (let k = 0; k < n; k++) { const f = grabFrame(video, width); if (f) out.push(f); if (k < n - 1) await sleep(gapMs); }
   return out;
 }
 
 /* ---- what we ask the AI in each mode (the prompt's 3 modes) ---- */
-const RULES = "Answer in simple, short English (max 15 words per item). Only report what you can really see or hear in the inputs; never guess or invent. If nothing important or new is happening, return an empty list.";
+const RULES = "Answer in simple, short English (max 15 words per item). Only report what you can really see or hear in the inputs; never invent things that are not there. If nothing worth telling is happening, return an empty answer.";
 
 export function mode1Prompt({ translateGestures, captionsOn, recent }) {
   return {
-    system: `You are 6th Sense, an assistant for a person who can't hear. You receive one camera picture and the last few seconds of sound around them. ${RULES}`,
+    system: `You are 6th Sense, an assistant for a person who can't hear. You receive camera pictures taken in order over about one second, and the last few seconds of sound around them. ${RULES}`,
     text: `Report, as JSON {"events":[{"kind":"danger"|"sound"|"gesture","text":"..."}]}:
 - danger: anything dangerous for someone who can't hear (vehicle, alarm, siren, horn, someone shouting a warning, fast object).
 - sound: important sounds and where they seem to come from (someone calling, knocking, doorbell, phone ringing, announcement, dog barking…).${captionsOn ? " Do NOT transcribe speech word by word: live captions already show it." : " If someone speaks, write what they say."}
-${translateGestures ? "- gesture: gestures or sign language from people in the picture, translated into words (waving, pointing, stop sign, thumbs up…)." : "- Do NOT report gestures (the user turned gesture translation off)."}
+${translateGestures ? "- gesture: EVERY time a person's hands are doing something meaningful in the pictures (waving, pointing, thumbs up, stop hand, come here, counting with fingers, sign language), say what it means in words. Hand signs count even if the person is close to the camera. If it looks like sign language but you can't read it fully, give your best reading and end it with \"(?)\"." : "- Do NOT report gestures (the user turned gesture translation off)."}
 Already told the user recently (don't repeat unless it changed): ${recent.join(" | ") || "nothing"}.`,
   };
 }
@@ -116,7 +170,7 @@ export function mode3Prompt({ recent }) {
   return {
     system: `You are 6th Sense, for a person with no disability (or who doesn't understand sign language) talking with someone who uses sign language. You receive several camera pictures taken in order over about two seconds, and the sound. ${RULES}`,
     text: `Return JSON {"signed":"...","language":"...","aware":"...","answer":{"text":"...","gestures":["..."]}}.
-- signed: the sentence the person in the pictures is signing, translated into English. "" if nobody is signing or you can't read it with confidence.
+- signed: what the person in the pictures is signing or gesturing, translated into English (also simple gestures like waving = "Hello", thumbs up = "OK / good"). If they are clearly signing but you can't read it fully, give your best reading and end it with "(?)". "" only if nobody is making any sign.
 - language: the sign language if you can tell (e.g. LSF, ASL, BSL), else "".
 - aware: one short warning about danger around the user, else "".
 - answer: only if "signed" is not empty: a short natural reply, and 1-4 simple steps describing how to sign that reply in the same sign language (hand shape, place, movement).

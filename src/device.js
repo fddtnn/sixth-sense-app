@@ -48,7 +48,7 @@ export function useEarbuds(demo) {
 }
 
 /* ---------------- camera (+ the sound it records) ---------------- */
-export function useCamera(active) {
+export function useCamera(active, facing = "environment") {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const [state, setState] = useState("idle"); // idle | on | denied | unavailable
@@ -61,7 +61,7 @@ export function useCamera(active) {
       if (!navigator.mediaDevices?.getUserMedia) { setState("unavailable"); return; }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } }, audio: true,
+          video: { facingMode: { ideal: facing } }, audio: true,
         });
         if (stop) { stream.getTracks().forEach((t) => t.stop()); return; }
         streamRef.current = stream;
@@ -105,7 +105,7 @@ export function useCamera(active) {
       streamRef.current?.getTracks().forEach((t) => t.stop()); streamRef.current = null;
       ctx?.close?.(); ring.current = null;
     };
-  }, [active]);
+  }, [active, facing]);
   const getWav = useCallback(() => ringToWav(ring.current), []);
   return { videoRef, state, level, getWav };
 }
