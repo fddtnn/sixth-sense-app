@@ -10,6 +10,8 @@ const DEFAULTS = {
   sosNumber: "",
   sosMessage: "I'm in distress and need help. This is my live location:",
   demoEarbuds: false,      // prototype: pretend earbuds are paired
+  geminiKey: "",           // user's own free Gemini API key (real AI); stays on this phone
+  captions: true,          // live captions of speech (phone's speech recognition)
 };
 export function useSettings() {
   const [s, setS] = useState(() => {
@@ -51,6 +53,7 @@ export function useCamera(active) {
   const streamRef = useRef(null);
   const [state, setState] = useState("idle"); // idle | on | denied | unavailable
   const [level, setLevel] = useState(0);       // 0..1 sound level from the camera's mic
+  const ring = useRef(null);                   // last few seconds of sound, 16 kHz mono
   useEffect(() => {
     if (!active) return;
     let stop = false, raf = 0, ctx = null;
@@ -67,7 +70,23 @@ export function useCamera(active) {
         if (stream.getAudioTracks().length) {
           ctx = new (window.AudioContext || window.webkitAudioContext)();
           const an = ctx.createAnalyser(); an.fftSize = 512;
-          ctx.createMediaStreamSource(stream).connect(an);
+          const src = ctx.createMediaStreamSource(stream);
+          src.connect(an);
+          ctx.resume?.().catch(() => {});
+          // keep the last 4 s of sound so the AI can hear what happened
+          try {
+            const proc = ctx.createScriptProcessor(4096, 1, 1);
+            const ratio = ctx.sampleRate / 16000, size = 16000 * 4;
+            ring.current = { data: new Float32Array(size), pos: 0, filled: 0 };
+            proc.onaudioprocess = (e) => {
+              const inp = e.inputBuffer.getChannelData(0), r = ring.current; if (!r) return;
+              for (let i = 0; i < inp.length / ratio; i++) {
+                r.data[r.pos] = inp[Math.floor(i * ratio)];
+                r.pos = (r.pos + 1) % size; if (r.filled < size) r.filled++;
+              }
+            };
+            src.connect(proc); proc.connect(ctx.destination); // outputs silence
+          } catch { ring.current = null; }
           const buf = new Uint8Array(an.fftSize);
           const tick = () => {
             an.getByteTimeDomainData(buf);
@@ -84,10 +103,90 @@ export function useCamera(active) {
     return () => {
       stop = true; cancelAnimationFrame(raf);
       streamRef.current?.getTracks().forEach((t) => t.stop()); streamRef.current = null;
-      ctx?.close?.();
+      ctx?.close?.(); ring.current = null;
     };
   }, [active]);
-  return { videoRef, state, level };
+  const getWav = useCallback(() => ringToWav(ring.current), []);
+  return { videoRef, state, level, getWav };
+}
+
+// last seconds of sound -> base64 WAV (16 kHz, 16-bit mono), a format the AI accepts
+function ringToWav(r) {
+  if (!r || r.filled < 8000) return null;
+  const n = r.filled, size = r.data.length, start = (r.pos - n + size) % size;
+  const buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, str) => { for (let i = 0; i < str.length; i++) v.setUint8(o + i, str.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) {
+    const x = Math.max(-1, Math.min(1, r.data[(start + i) % size]));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buf); let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+/* ---------------- one camera picture (for the AI chatbot) ---------------- */
+export async function snapshot() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    const v = document.createElement("video"); v.muted = true; v.playsInline = true; v.srcObject = stream;
+    await v.play();
+    for (let i = 0; i < 40 && !v.videoWidth; i++) await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 400)); // let the exposure settle
+    return { video: v, stop: () => stream.getTracks().forEach((t) => t.stop()) };
+  } catch { return null; }
+}
+
+/* ---------------- live captions (speech recognition) ---------------- */
+const SR = typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+export const speechSupported = !!SR;
+export function useCaptions(enabled, onFinal) {
+  const cb = useRef(onFinal); cb.current = onFinal;
+  const [state, setState] = useState(SR ? "idle" : "unsupported"); // idle | on | blocked | unsupported
+  const [interim, setInterim] = useState("");
+  useEffect(() => {
+    if (!enabled || !SR) return;
+    let alive = true, rec = null, fails = 0;
+    const start = () => {
+      if (!alive) return;
+      rec = new SR();
+      rec.continuous = true; rec.interimResults = true; rec.lang = navigator.language || "en-US";
+      rec.onstart = () => setState("on");
+      rec.onresult = (e) => {
+        fails = 0; let tmp = "";
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const t = e.results[i][0].transcript.trim();
+          if (e.results[i].isFinal) { if (t) cb.current(t); } else tmp += t + " ";
+        }
+        setInterim(tmp.trim());
+      };
+      rec.onerror = (e) => {
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") { alive = false; setState("blocked"); }
+        else fails++;
+      };
+      rec.onend = () => { setInterim(""); if (alive && fails < 5) setTimeout(start, 300); else if (alive) setState("blocked"); };
+      try { rec.start(); } catch { setState("blocked"); }
+    };
+    start();
+    return () => { alive = false; try { rec?.abort(); } catch {} setInterim(""); setState("idle"); };
+  }, [enabled]);
+  return { state, interim };
+}
+
+// one sentence from the user's voice (Mode 3: their answer becomes a hologram)
+export function listenOnce() {
+  return new Promise((resolve) => {
+    if (!SR) return resolve(null);
+    const rec = new SR(); rec.lang = navigator.language || "en-US"; rec.interimResults = false;
+    let done = false; const end = (t) => { if (!done) { done = true; resolve(t); } };
+    rec.onresult = (e) => end(e.results[0][0].transcript.trim());
+    rec.onerror = () => end(null); rec.onend = () => end(null);
+    try { rec.start(); } catch { end(null); }
+  });
 }
 
 export async function askCameraPermission() {

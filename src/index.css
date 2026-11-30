@@ -272,3 +272,26 @@ p { margin: 0; line-height: 1.5; }
 .toggle.on { background: var(--lime); }
 .toggle.on i { left: 23px; background: var(--lime-ink); }
 .about p { color: #d8d8dd; font-size: 14.5px; }
+
+/* ---- real AI ---- */
+.live-chip { font-size: 9.5px; font-weight: 800; letter-spacing: .08em; color: var(--lime-ink); background: var(--lime); border-radius: 99px; padding: 3px 7px; flex: 0 0 auto; }
+.ai-note { font-size: 12px; line-height: 1.35; color: var(--muted); margin: 2px 2px 6px; }
+.ai-note.bad { color: var(--danger); }
+.ai-note.ok { color: var(--lime); }
+.msgs .ai-note { text-align: center; margin: 8px 12px; }
+.holo-head .cc { font-size: 9px; font-weight: 800; letter-spacing: .06em; padding: 2px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); color: rgba(255,255,255,.6); margin-left: auto; margin-right: 6px; }
+.holo-head .cc.on { border-color: var(--lime); color: var(--lime); }
+.holo-line.interim { opacity: .8; font-style: italic; }
+.holo-line.speech .kind { background: rgba(155,123,255,.35); }
+.msg.typing { opacity: .6; font-style: italic; }
+.row-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row-btns a.btn { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }
+.keycard { display: flex; flex-direction: column; gap: 10px; }
+.keycard .row { display: flex; gap: 12px; align-items: flex-start; }
+.keycard .row small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; line-height: 1.35; }
+.keycard input { height: 44px; border-radius: 14px; border: 1px solid var(--line); background: var(--card-2); padding: 0 12px; outline: none; color: var(--text); width: 100%; }
+.keycard input:focus { border-color: var(--lime); }
+.m3-holo { display: flex; flex-direction: column; gap: 8px; }
+.composer.inline { padding: 0; }
+.composer.inline input { height: 40px; }
+.composer.inline .round { width: 40px; height: 40px; }

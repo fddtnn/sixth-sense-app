@@ -45,14 +45,30 @@ Then delete `dist/.git`. `vite.config.js` uses `base: './'` so the build works u
 | Part | In this prototype |
 |---|---|
 | Camera, live view | Real (`getUserMedia`, back camera on phones) |
-| Speaker | Real (the phone's voice reads Mode 2/3 output) |
+| Speaker | Real (the phone's voice reads Mode 2/3 output and chat answers in Mode 2) |
 | Loud-sound alert in Mode 1 | Real (camera microphone level) |
+| Live captions in Mode 1 | Real (the phone's speech recognition; Chrome/Android, Safari/iPhone). Can be turned off in Settings |
+| AI: danger, sounds, gestures (Mode 1), the world for blind users (Mode 2), sign language + answer (Mode 3) | **Real with a Gemini key**: every 4-5 s the camera picture (6 pictures in Mode 3) + the last 4 s of sound go to Google Gemini. Without a key: example interpretations marked "DEMO AI" |
+| Mode 3 hologram for the other person | Real: say your answer (speech recognition) or type it; or use the AI's suggested reply |
+| AI chatbot | **Real with a Gemini key** (keeps the conversation; takes a camera picture for questions like "what's around me?"). Without a key: demo answers |
 | SOS: live location | Real (GPS → Google Maps link) |
 | SOS: shake detection | Real on phones (motion sensor; iPhone asks permission) |
 | SOS: sending | Opens the phone's Messages app with the number and text filled in. A website can't send an SMS silently; the native app would. |
-| Earbuds check | Looks for headphone/earbud audio devices the browser reports; “demo earbuds” switch for testing |
-| AI (understanding danger, sound, sign language) and the AI chatbot | **Demo**: example interpretations, marked “DEMO AI”. A real version needs an AI model (paid API key). |
+| Earbuds check | Looks for headphone/earbud audio devices the browser reports; "demo earbuds" switch for testing |
+
+### Turning on the real AI
+Settings → **AI (Google Gemini)** → **Get a free key** (Google AI Studio, sign in with a Google account) →
+paste the key → **Save & test**. The key is saved only on that phone (localStorage) and sent only to
+Google. The app picks the newest "Flash" model the key can use. The free tier has a per-minute limit;
+when it is reached the app shows a message and retries.
+
+Limits to know: the AI only sees one picture every few seconds (Mode 3: six pictures over 2 s), so fast
+events can be missed; reading sign language from pictures is approximate (a general AI model, not a
+dedicated sign-language model).
 
 ## Test
-`node tools/e2e.mjs http://localhost:5173` runs the whole flow in headless Chrome with a fake
+`node tools/e2e.mjs http://localhost:5173` runs the whole flow (demo AI) in headless Chrome with a fake
 camera, microphone and GPS (20 checks) and saves screenshots to `tools/shots/`.
+`node tools/e2e-ai.mjs http://localhost:5173` tests the real-AI path with a mock Gemini that also checks
+what the app sends (picture, WAV sound, 6 pictures in Mode 3, chat history), the wrong-key and
+free-limit messages, live captions and the spoken/typed hologram answer (20 checks).

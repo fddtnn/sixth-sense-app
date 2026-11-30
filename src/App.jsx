@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import {
   Ear, Eye, Hand, ShieldAlert, Camera, Volume2, Sparkles, ChevronRight, ChevronLeft, Check,
-  Radio, MessageCircle, Settings as Cog, Bluetooth, Send, MapPin, Smartphone, Info, X,
+  Radio, MessageCircle, Settings as Cog, Bluetooth, Send, MapPin, Smartphone, Info, X, Mic, KeyRound, ExternalLink,
 } from "lucide-react";
 import {
   TAGLINE, REQUIREMENT, WHO_FOR, HOW, MODES, SOS, ABOUT, CONCLUSION,
@@ -9,8 +9,9 @@ import {
 import { DEMO_EVENTS, chatReply } from "./demo.js";
 import {
   useSettings, useEarbuds, useCamera, askCameraPermission, speak, stopSpeaking,
-  useShake, askMotionPermission, getLocation,
+  useShake, askMotionPermission, getLocation, useCaptions, listenOnce, snapshot, speechSupported,
 } from "./device.js";
+import { ask, grabFrame, grabFrames, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey } from "./ai.js";
 
 const MODE_ICON = { 1: Ear, 2: Eye, 3: Hand };
 
@@ -289,37 +290,97 @@ function Live({ s, earbuds, onEvent }) {
   const mode = MODES[s.mode];
   const ModeIcon = MODE_ICON[s.mode];
   const active = earbuds.connected;
-  const { videoRef, state, level } = useCamera(active);
+  const realAI = !!s.geminiKey;
+  const { videoRef, state, level, getWav } = useCamera(active);
   const [events, setEvents] = useState([]);
   const [step, setStep] = useState(-1);         // pipeline highlight 0..2
   const [reply, setReply] = useState(null);     // Mode 3 answer helper
   const [holo, setHolo] = useState(null);       // Mode 3 hologram for the other person
+  const [aiStatus, setAiStatus] = useState(null); // null | "thinking" | { error, kind }
   const idx = useRef(0);
   const lastLoud = useRef(0);
+  const recent = useRef([]);
 
   const push = useCallback((ev) => {
     setEvents((p) => [{ ...ev, id: Math.random(), at: new Date() }, ...p].slice(0, 6));
+    recent.current = [ev.text, ...recent.current].slice(0, 6);
     onEvent(ev.text);
     setStep(0); setTimeout(() => setStep(1), 450); setTimeout(() => setStep(2), 900); setTimeout(() => setStep(-1), 1800);
     if (s.mode === 2) speak(ev.text);
     if (s.mode === 3) {
-      if (ev.kind === "sign") { speak(`They signed: ${ev.text}`); setReply(ev.answer); }
+      if (ev.kind === "sign") { speak(`They signed: ${ev.text}`); setReply(ev.answer || null); }
       else speak(ev.text);
     }
   }, [s.mode, onEvent]);
 
-  // demo AI: an example interpretation every few seconds
+  // start clean when the mode or the AI changes
+  useEffect(() => { setEvents([]); setReply(null); setHolo(null); idx.current = 0; recent.current = []; setAiStatus(null); }, [active, s.mode, realAI]);
+
+  // REAL: live captions of what people say (Mode 1)
+  const captions = useCaptions(active && s.mode === 1 && s.captions,
+    (t) => push({ kind: "speech", text: t, real: true }));
+  const captionsOn = useRef(false); captionsOn.current = captions.state === "on";
+
+  // REAL AI: every few seconds the camera picture + the last seconds of sound go to Gemini
   useEffect(() => {
-    if (!active) return;
-    setEvents([]); setReply(null); setHolo(null); idx.current = 0;
+    if (!active || !realAI || state !== "on") return;
+    let alive = true, timer = 0;
+    const key = s.geminiKey.trim();
+    const loop = async () => {
+      if (!alive) return;
+      if (document.hidden) { timer = setTimeout(loop, 2000); return; }
+      let wait = s.mode === 3 ? 3500 : 5000;
+      try {
+        setAiStatus("thinking");
+        const v = videoRef.current;
+        if (s.mode === 1) {
+          const p = mode1Prompt({ translateGestures: s.translateGestures, captionsOn: captionsOn.current, recent: recent.current });
+          const r = await ask(key, { system: p.system, parts: [{ text: p.text }, grabFrame(v), audioPart(getWav())].filter(Boolean) });
+          if (!alive) return;
+          for (const e of (Array.isArray(r.events) ? r.events : []).slice(0, 3)) {
+            if (!e?.text || !["danger", "sound", "gesture"].includes(e.kind)) continue;
+            if (e.kind === "gesture" && !s.translateGestures) continue;
+            push({ kind: e.kind, text: String(e.text), ai: true });
+          }
+        } else if (s.mode === 2) {
+          const p = mode2Prompt({ recent: recent.current });
+          const r = await ask(key, { system: p.system, parts: [{ text: p.text }, grabFrame(v), audioPart(getWav())].filter(Boolean) });
+          if (!alive) return;
+          if (r.say) push({ kind: r.danger ? "danger" : "info", text: String(r.say), ai: true });
+        } else {
+          const frames = await grabFrames(v);
+          const p = mode3Prompt({ recent: recent.current });
+          const r = await ask(key, { system: p.system, parts: [{ text: p.text }, ...frames, audioPart(getWav())].filter(Boolean) });
+          if (!alive) return;
+          if (r.signed) {
+            const a = r.answer && r.answer.text ? { text: String(r.answer.text), gestures: (Array.isArray(r.answer.gestures) ? r.answer.gestures : []).map(String).slice(0, 4) } : null;
+            push({ kind: "sign", text: String(r.signed), language: r.language || "", answer: a, ai: true });
+          } else if (r.aware) push({ kind: "aware", text: String(r.aware), ai: true });
+        }
+        setAiStatus(null);
+      } catch (e) {
+        if (!alive) return;
+        setAiStatus({ error: e.message, kind: e.kind });
+        if (e.kind === "key") return;            // wrong key: stop until it is fixed in Settings
+        wait = e.kind === "quota" ? 20000 : 8000;
+      }
+      if (alive) timer = setTimeout(loop, wait);
+    };
+    timer = setTimeout(loop, 1200);
+    return () => { alive = false; clearTimeout(timer); stopSpeaking(); };
+  }, [active, realAI, state, s.mode, s.translateGestures, s.geminiKey, push, getWav, videoRef]);
+
+  // DEMO (no AI key yet): example interpretations every few seconds
+  useEffect(() => {
+    if (!active || realAI) return;
     const list = DEMO_EVENTS[s.mode].filter((e) => !(s.mode === 1 && e.kind === "gesture" && !s.translateGestures));
     const tick = () => { push(list[idx.current % list.length]); idx.current++; };
     const first = setTimeout(tick, 1500);
     const iv = setInterval(tick, s.mode === 3 ? 9000 : 6500);
     return () => { clearTimeout(first); clearInterval(iv); stopSpeaking(); };
-  }, [active, s.mode, s.translateGestures, push]);
+  }, [active, realAI, s.mode, s.translateGestures, push]);
 
-  // real: a loud sound picked up by the camera's microphone (Mode 1)
+  // REAL: a loud sound picked up by the camera's microphone (Mode 1)
   useEffect(() => {
     if (s.mode !== 1 || level < 0.55) return;
     const now = Date.now();
@@ -358,14 +419,18 @@ function Live({ s, earbuds, onEvent }) {
       <div className="live-bottom">
         <div className="pipeline">
           {[Camera, Sparkles, Volume2].map((I, k) => (
-            <div key={k} className={`pipe-step ${step === k ? "hot" : ""}`}>
+            <div key={k} className={`pipe-step ${step === k || (k === 1 && aiStatus === "thinking") ? "hot" : ""}`}>
               <span className="round small"><I size={14} /></span><small>{["Records", "Translates", "Projects"][k]}</small>
             </div>
           ))}
-          <span className="demo-chip" title="Example interpretations: this prototype has no AI key">DEMO AI</span>
+          {realAI
+            ? <span className="live-chip" title="Real AI: Google Gemini">LIVE AI</span>
+            : <span className="demo-chip" title="Example interpretations: add a Gemini key in Settings">DEMO AI</span>}
         </div>
+        {!realAI && <p className="ai-note">Examples only. Add your free Gemini key in Settings to turn on the real AI.</p>}
+        {aiStatus?.error && <p className={`ai-note ${aiStatus.kind === "key" ? "bad" : ""}`}>{aiStatus.error}</p>}
 
-        {s.mode === 1 && <Hologram events={events} level={level} />}
+        {s.mode === 1 && <Hologram events={events} level={level} interim={captions.interim} captions={s.captions ? captions.state : "off"} />}
         {s.mode === 2 && <SoundOut events={events} />}
         {s.mode === 3 && (
           <Mode3Out events={events} reply={reply} replyStyle={s.mode3Reply}
@@ -377,16 +442,23 @@ function Live({ s, earbuds, onEvent }) {
   );
 }
 
-function Hologram({ events, level }) {
+function Hologram({ events, level, interim, captions }) {
+  const kindName = { gesture: "Gesture", danger: "Danger", speech: "Speech", sound: "Sound" };
   return (
     <div className="holo">
-      <div className="holo-head"><span className="mono">HOLOGRAM · TEXT</span><Meter level={level} /></div>
-      {events.length === 0 && <p className="holo-line dim">Listening and watching…</p>}
-      {events.slice(0, 3).map((e, k) => (
-        <p key={e.id} className={`holo-line ${k === 0 ? "new" : "old"} ${e.kind}`}>
-          <span className="kind">{e.kind === "gesture" ? "Gesture" : e.kind === "danger" ? "Danger" : "Sound"}</span>
+      <div className="holo-head">
+        <span className="mono">HOLOGRAM · TEXT</span>
+        {captions === "on" && <span className="cc on">CC</span>}
+        {(captions === "blocked" || captions === "unsupported") && <span className="cc" title="Live captions aren't available in this browser">CC off</span>}
+        <Meter level={level} />
+      </div>
+      {interim && <p className="holo-line interim"><span className="kind">Speech</span>{interim}…</p>}
+      {events.length === 0 && !interim && <p className="holo-line dim">Listening and watching…</p>}
+      {events.slice(0, interim ? 2 : 3).map((e, k) => (
+        <p key={e.id} className={`holo-line ${k === 0 && !interim ? "new" : "old"} ${e.kind}`}>
+          <span className="kind">{kindName[e.kind] || "Sound"}</span>
           {e.text}
-          {e.real && <span className="real">live mic</span>}
+          {e.real && <span className="real">{e.kind === "speech" ? "live captions" : "live mic"}</span>}
         </p>
       ))}
     </div>
@@ -413,23 +485,46 @@ function SoundOut({ events }) {
 
 function Mode3Out({ events, reply, replyStyle, onShowHolo }) {
   const e = events[0];
+  const [typing, setTyping] = useState(false);
+  const [txt, setTxt] = useState("");
+  const [listening, setListening] = useState(false);
+  const sayIt = async () => {
+    setListening(true);
+    const t = await listenOnce();
+    setListening(false);
+    if (t) onShowHolo(t); else setTyping(true);
+  };
   return (
     <div className="m3">
       <div className="card">
-        <span className="mono">{e?.kind === "sign" ? "SIGN LANGUAGE → SOUND" : "AROUND YOU"}</span>
+        <span className="mono">{e?.kind === "sign" ? `SIGN LANGUAGE${e.language ? " (" + e.language + ")" : ""} → SOUND` : "AROUND YOU"}</span>
         <p className="big-q">{e ? (e.kind === "sign" ? `“${e.text}”` : e.text) : "Watching for sign language…"}</p>
       </div>
-      {reply && e?.kind === "sign" && (
-        replyStyle === "gestures" ? (
-          <div className="card answer">
-            <span className="mono">ANSWER WITH THESE GESTURES · “{reply.text}”</span>
-            <ol>{reply.gestures.map((g, k) => <li key={k}><Hand size={14} /> {g}</li>)}</ol>
-          </div>
-        ) : (
-          <button className="btn purple" onClick={() => onShowHolo(reply.text)}>
-            Show “{reply.text}” as a hologram for them
-          </button>
-        )
+      {reply && e?.kind === "sign" && replyStyle === "gestures" && (
+        <div className="card answer">
+          <span className="mono">ANSWER WITH THESE GESTURES · “{reply.text}”</span>
+          <ol>{reply.gestures.map((g, k) => <li key={k}><Hand size={14} /> {g}</li>)}</ol>
+        </div>
+      )}
+      {replyStyle === "hologram" && (
+        <div className="m3-holo">
+          {reply && e?.kind === "sign" && (
+            <button className="btn purple" onClick={() => onShowHolo(reply.text)}>
+              Show “{reply.text}” as a hologram for them
+            </button>
+          )}
+          {typing ? (
+            <form className="composer inline" onSubmit={(ev) => { ev.preventDefault(); if (txt.trim()) { onShowHolo(txt.trim()); setTxt(""); setTyping(false); } }}>
+              <input autoFocus value={txt} onChange={(ev) => setTxt(ev.target.value)} placeholder="Type your answer…" aria-label="Your answer" />
+              <button className="round lime" aria-label="Project"><Send size={16} /></button>
+            </form>
+          ) : (
+            <div className="row-btns">
+              {speechSupported && <button className="btn mini ghost" onClick={sayIt} disabled={listening}><Mic size={14} /> {listening ? "Listening…" : "Say my answer"}</button>}
+              <button className="btn mini ghost" onClick={() => setTyping(true)}>Type my answer</button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
@@ -446,33 +541,56 @@ function HoloForOther({ text, onClose }) {
 }
 
 /* ---------------- AI chat ---------------- */
+const VISUAL_Q = /(around|see|front|look|describe|read|what is (this|that)|where|danger|colou?r|who|qu.est-ce|devant|vois)/i;
 function Chat({ s, earbuds, lastEvent }) {
+  const realAI = !!s.geminiKey;
   const [msgs, setMsgs] = useState([{ me: false, t: "Hi! I'm the 6th Sense AI chatbot. Ask me what's around you, or how a mode works." }]);
   const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
   const endRef = useRef(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [msgs]);
-  const ask = (text) => {
-    const t = (text ?? q).trim(); if (!t) return;
-    const r = chatReply(t, { lastEvent, modeName: MODES[s.mode].name, sosReady: !!s.sosNumber, earbuds: earbuds.connected });
-    setMsgs((m) => [...m, { me: true, t }, { me: false, t: r }]);
+  const ask_ = async (text) => {
+    const t = (text ?? q).trim(); if (!t || busy) return;
     setQ("");
+    const ctx = { lastEvent, modeName: MODES[s.mode].name, sosReady: !!s.sosNumber, earbuds: earbuds.connected };
+    if (!realAI) {
+      const r = chatReply(t, ctx);
+      setMsgs((m) => [...m, { me: true, t }, { me: false, t: r }]);
+      if (s.mode === 2) speak(r);
+      return;
+    }
+    setMsgs((m) => [...m, { me: true, t }]);
+    setBusy(true);
+    let r;
+    try {
+      const parts = [{ text: t }];
+      let cam = null;
+      if (VISUAL_Q.test(t)) { cam = await snapshot(); const f = cam && grabFrame(cam.video, 640); cam?.stop(); if (f) parts.push(f); }
+      const history = msgs.slice(1).slice(-8).map((m) => ({ role: m.me ? "user" : "model", parts: [{ text: m.t }] }));
+      r = await ask(s.geminiKey.trim(), { system: chatSystem({ ...ctx, recent: lastEvent ? [lastEvent] : [] }), parts, history, json: false });
+      if (!r) r = "Sorry, I couldn't answer that. Try again.";
+    } catch (e) { r = e.message; }
+    setBusy(false);
+    setMsgs((m) => [...m, { me: false, t: r }]);
     if (s.mode === 2) speak(r);
   };
   return (
     <div className="chat">
-      <TopBar title="AI chatbot" right={<span className="demo-chip">DEMO</span>} />
+      <TopBar title="AI chatbot" right={realAI ? <span className="live-chip">LIVE AI</span> : <span className="demo-chip">DEMO</span>} />
       <div className="msgs">
         {msgs.map((m, k) => <div key={k} className={`msg ${m.me ? "me" : ""}`}>{m.t}</div>)}
+        {busy && <div className="msg typing">Thinking…</div>}
+        {!realAI && <p className="ai-note">Demo answers. Add your free Gemini key in Settings for real answers (it can also look through the camera).</p>}
         <div ref={endRef} />
       </div>
       <div className="quick">
         {["What's around me?", "Repeat the last alert", "How do gestures work?"].map((x) => (
-          <button key={x} className="chip" onClick={() => ask(x)}>{x}</button>
+          <button key={x} className="chip" onClick={() => ask_(x)}>{x}</button>
         ))}
       </div>
-      <form className="composer" onSubmit={(e) => { e.preventDefault(); ask(); }}>
+      <form className="composer" onSubmit={(e) => { e.preventDefault(); ask_(); }}>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ask the AI…" aria-label="Message" />
-        <button className="round lime" aria-label="Send"><Send size={18} /></button>
+        <button className="round lime" aria-label="Send" disabled={busy}><Send size={18} /></button>
       </form>
     </div>
   );
@@ -544,6 +662,35 @@ function Toggle({ on, onChange, label }) {
   return <button role="switch" aria-checked={on} aria-label={label} className={`toggle ${on ? "on" : ""}`} onClick={() => onChange(!on)}><i /></button>;
 }
 
+function AIKeyCard({ s, update }) {
+  const [draft, setDraft] = useState(s.geminiKey);
+  const [test, setTest] = useState(null); // null | "…" | { ok, text }
+  const save = async () => {
+    const k = draft.trim();
+    if (!k) { update({ geminiKey: "" }); setTest(null); return; }
+    setTest("…");
+    try { const m = await checkKey(k); update({ geminiKey: k }); setTest({ ok: true, text: `Real AI is on (${m}).` }); }
+    catch (e) { setTest({ ok: false, text: e.message }); }
+  };
+  return (
+    <div className="card keycard">
+      <div className="row">
+        <span className="round lime-soft"><KeyRound size={20} /></span>
+        <div><b>{s.geminiKey ? "Real AI is on" : "Real AI is off (demo examples)"}</b>
+          <small>The AI understands the camera and the sound. Paste your own free key from Google AI Studio. It's saved only on this phone and sent only to Google.</small></div>
+      </div>
+      <input type="password" autoComplete="off" spellCheck={false} placeholder="Gemini API key" aria-label="Gemini API key"
+        value={draft} onChange={(e) => { setDraft(e.target.value); setTest(null); }} />
+      <div className="row-btns">
+        <button className="btn mini lime" onClick={save} disabled={test === "…"}>{test === "…" ? "Checking…" : "Save & test"}</button>
+        {s.geminiKey && <button className="btn mini ghost" onClick={() => { setDraft(""); update({ geminiKey: "" }); setTest(null); }}>Remove</button>}
+        <a className="btn mini ghost" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get a free key <ExternalLink size={12} /></a>
+      </div>
+      {test && test !== "…" && <p className={`ai-note ${test.ok ? "ok" : "bad"}`}>{test.text}</p>}
+    </div>
+  );
+}
+
 function SettingsScreen({ s, update, earbuds, onRestart }) {
   const [about, setAbout] = useState(false);
   if (about) return <About onBack={() => setAbout(false)} />;
@@ -551,6 +698,9 @@ function SettingsScreen({ s, update, earbuds, onRestart }) {
     <div className="settings">
       <TopBar title="Settings" />
       <div className="body">
+        <span className="mono label">AI (GOOGLE GEMINI)</span>
+        <AIKeyCard s={s} update={update} />
+
         <span className="mono label">MODE</span>
         <div className="seg">
           {[1, 2, 3].map((k) => {
@@ -564,6 +714,10 @@ function SettingsScreen({ s, update, earbuds, onRestart }) {
         <div className="card row">
           <div><b>Translate gestures</b><small>If you don't want gestures to be translated, turn this off.</small></div>
           <Toggle on={s.translateGestures} onChange={(v) => update({ translateGestures: v })} label="Translate gestures" />
+        </div>
+        <div className="card row">
+          <div><b>Live captions</b><small>{speechSupported ? "Shows what people say, word by word (your phone's speech recognition)." : "Not available in this browser. The AI still reports important sounds."}</small></div>
+          <Toggle on={s.captions} onChange={(v) => update({ captions: v })} label="Live captions" />
         </div>
 
         <span className="mono label">MODE 3 · HOW TO ANSWER</span>
