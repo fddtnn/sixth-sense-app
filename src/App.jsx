@@ -11,7 +11,7 @@ import {
   useSettings, useEarbuds, useCamera, askCameraPermission, speak, stopSpeaking,
   useShake, askMotionPermission, getLocation, useCaptions, listenOnce, snapshot, speechSupported,
 } from "./device.js";
-import { ask, grabFrame, grabFrames, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey, aiLog, onAiLog, budgetText, isOpenRouter } from "./ai.js";
+import { ask, grabFrame, grabGrid, audioPart, mode1Prompt, mode2Prompt, mode3Prompt, chatSystem, checkKey, aiLog, onAiLog, budgetText, isOpenRouter } from "./ai.js";
 
 const MODE_ICON = { 1: Ear, 2: Eye, 3: Hand };
 
@@ -352,7 +352,7 @@ function Live({ s, earbuds, onEvent }) {
         const v = videoRef.current;
         if (s.mode === 1) {
           const p = mode1Prompt({ translateGestures: s.translateGestures, captionsOn: captionsOn.current, recent: recent.current });
-          const frames = s.translateGestures ? await grabFrames(v, 3, 400) : [grabFrame(v)];
+          const frames = s.translateGestures ? [await grabGrid(v, { n: 4, gapMs: 330 })] : [grabFrame(v)];
           const r = await ask(key, { tag: "Mode 1", system: p.system, parts: [{ text: p.text }, ...frames, audioPart(getWav())].filter(Boolean) });
           if (!alive) return;
           let found = 0;
@@ -370,7 +370,7 @@ function Live({ s, earbuds, onEvent }) {
           if (r.say) push({ kind: r.danger ? "danger" : "info", text: String(r.say), ai: true });
           setLastCheck({ at: Date.now(), found: r.say ? 1 : 0 });
         } else {
-          const frames = await grabFrames(v);
+          const frames = [await grabGrid(v, { n: 4, gapMs: 320, first: 1 }), await grabGrid(v, { n: 4, gapMs: 320, first: 5 })];
           const p = mode3Prompt({ recent: recent.current });
           const r = await ask(key, { tag: "Mode 3", system: p.system, parts: [{ text: p.text }, ...frames, audioPart(getWav())].filter(Boolean) });
           if (!alive) return;

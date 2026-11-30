@@ -194,12 +194,32 @@ export async function grabFrames(video, n = 6, gapMs = 350, width = 640) {
   return out;
 }
 
+// Gemini charges about the same (~1,070 tokens) for ANY picture, big or small. So several
+// moments are put side by side in ONE picture: a 2x2 grid of frames numbered in time order.
+const grid = typeof document !== "undefined" ? document.createElement("canvas") : null;
+export async function grabGrid(video, { n = 4, gapMs = 330, cellW = 640, first = 1 } = {}) {
+  if (!video || !video.videoWidth) return null;
+  const cellH = Math.round((video.videoHeight / video.videoWidth) * cellW);
+  const cols = 2, rows = Math.ceil(n / cols);
+  grid.width = cols * cellW; grid.height = rows * cellH;
+  const g = grid.getContext("2d");
+  g.fillStyle = "#000"; g.fillRect(0, 0, grid.width, grid.height);
+  for (let k = 0; k < n; k++) {
+    const x = (k % cols) * cellW, y = Math.floor(k / cols) * cellH;
+    g.drawImage(video, x, y, cellW, cellH);
+    g.fillStyle = "rgba(0,0,0,.65)"; g.fillRect(x + 8, y + 8, 46, 40);
+    g.fillStyle = "#fff"; g.font = "bold 30px sans-serif"; g.fillText(String(first + k), x + 18, y + 39);
+    if (k < n - 1) await sleep(gapMs);
+  }
+  return { inlineData: { mimeType: "image/jpeg", data: grid.toDataURL("image/jpeg", 0.75).split(",")[1] } };
+}
+
 /* ---- what we ask the AI in each mode (the prompt's 3 modes) ---- */
 const RULES = "Answer in simple, short English (max 15 words per item). Only report what you can really see or hear in the inputs; never invent things that are not there. If nothing worth telling is happening, return an empty answer.";
 
 export function mode1Prompt({ translateGestures, captionsOn, recent }) {
   return {
-    system: `You are 6th Sense, an assistant for a person who can't hear. You receive camera pictures taken in order over about one second, and the last few seconds of sound around them. ${RULES}`,
+    system: `You are 6th Sense, an assistant for a person who can't hear. You receive ONE picture made of 4 camera frames in a 2x2 grid, numbered 1 to 4 in time order (taken over about one second), and the last few seconds of sound around them. Use the order of the frames to understand movements. ${RULES}`,
     text: `Report, as JSON {"events":[{"kind":"danger"|"sound"|"gesture","text":"..."}]}:
 - danger: anything dangerous for someone who can't hear (vehicle, alarm, siren, horn, someone shouting a warning, fast object).
 - sound: important sounds and where they seem to come from (someone calling, knocking, doorbell, phone ringing, announcement, dog barking…).${captionsOn ? " Do NOT transcribe speech word by word: live captions already show it." : " If someone speaks, write what they say."}
@@ -218,7 +238,7 @@ Already told them (don't repeat unless it changed): ${recent.join(" | ") || "not
 
 export function mode3Prompt({ recent }) {
   return {
-    system: `You are 6th Sense, for a person with no disability (or who doesn't understand sign language) talking with someone who uses sign language. You receive several camera pictures taken in order over about two seconds, and the sound. ${RULES}`,
+    system: `You are 6th Sense, for a person with no disability (or who doesn't understand sign language) talking with someone who uses sign language. You receive two pictures, each a 2x2 grid of camera frames; the frames are numbered 1 to 8 in time order (about two and a half seconds in all), and the sound. Follow the hand movements from frame to frame. ${RULES}`,
     text: `Return JSON {"signed":"...","language":"...","aware":"...","answer":{"text":"...","gestures":["..."]}}.
 - signed: what the person in the pictures is signing or gesturing, translated into English (also simple gestures like waving = "Hello", thumbs up = "OK / good"). If they are clearly signing but you can't read it fully, give your best reading and end it with "(?)". "" only if nobody is making any sign.
 - language: the sign language if you can tell (e.g. LSF, ASL, BSL), else "".

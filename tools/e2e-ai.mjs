@@ -46,6 +46,7 @@ function mockGemini(url, method, headers, body) {
     const wav = parts.find((p) => p.inlineData?.mimeType === "audio/wav");
     const wavOk = wav ? Buffer.from(wav.inlineData.data, "base64").subarray(0, 4).toString() === "RIFF" : false;
     const kind = /AI chatbot/.test(sys) ? "chat" : /can.t hear/.test(sys) ? "m1" : /eyes of/.test(sys) ? "m2" : /uses sign language/.test(sys) ? "m3" : "?";
+    if (imgs.length && !fs.existsSync(path.join(OUT, `grid-${kind}.jpg`))) fs.writeFileSync(path.join(OUT, `grid-${kind}.jpg`), Buffer.from(imgs[0].inlineData.data, "base64"));
     seen.gen.push({ kind, model: url.match(/models\/([^:]+)/)[1], imgs: imgs.length, wav: !!wav, wavOk, json: j.generationConfig?.responseMimeType, thinking: j.generationConfig?.thinkingConfig, maxTok: j.generationConfig?.maxOutputTokens, text: parts[0].text, history: j.contents.length - 1 });
     if (kind === "m1" && !busyOnce) { busyOnce = true; return [503, { error: { code: 503, status: "UNAVAILABLE", message: "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later." } }]; }
     if (kind === "chat" && !dayOnce) { dayOnce = true; return [429, { error: { code: 429, message: "You exceeded your current quota", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier", quotaValue: "20" }] }] } }]; }
@@ -172,7 +173,7 @@ try {
   check("AI danger + gesture in hologram", await waitFor("document.body.innerText.includes('A car horn is honking on your left.')", 10000));
   await sleep(300); await shot("live-mode1-real");
   const m1 = seen.gen.find((g) => g.kind === "m1");
-  check("mode 1 request: 3 pictures + WAV sound, JSON, right model", !!m1 && m1.imgs === 3 && m1.wav && m1.wavOk && m1.json === "application/json" && m1.model === "gemini-9.9-flash", JSON.stringify(m1 && { imgs: m1.imgs, wav: m1.wav, wavOk: m1.wavOk, model: m1.model }));
+  check("mode 1 request: 1 grid picture (4 frames) + WAV sound, JSON, right model", !!m1 && m1.imgs === 1 && m1.wav && m1.wavOk && m1.json === "application/json" && m1.model === "gemini-9.9-flash", JSON.stringify(m1 && { imgs: m1.imgs, wav: m1.wav, wavOk: m1.wavOk, model: m1.model }));
   check("busy model (503) -> switches to the next model by itself", seen.gen.some((g) => g.kind === "m1" && g.model === "gemini-9.9-flash-lite"), seen.gen.filter((g) => g.kind === "m1").map((g) => g.model).join(","));
   check("low thinking + big token budget (empty-answer fix)", !!m1 && m1.thinking?.thinkingLevel === "low" && m1.maxTok >= 4096, JSON.stringify(m1 && { t: m1.thinking, max: m1.maxTok }));
   check("mode 1 prompt says captions handle speech", !!m1 && /Do NOT transcribe speech/.test(m1.text));
@@ -189,7 +190,7 @@ try {
   check("mode 3 shows signed sentence + language", await waitFor("document.body.innerText.includes('Where is the library?') && document.body.innerText.includes('(LSF)')", 10000));
   check("mode 3 shows the gestures to answer", (await text()).includes("ANSWER WITH THESE GESTURES") && (await text()).includes("Show two fingers"));
   const m3 = seen.gen.find((g) => g.kind === "m3");
-  check("mode 3 request: 6 pictures in order", !!m3 && m3.imgs === 6, "imgs=" + (m3 && m3.imgs));
+  check("mode 3 request: 2 grid pictures (8 frames)", !!m3 && m3.imgs === 2, "imgs=" + (m3 && m3.imgs));
   await shot("live-mode3-real");
 
   // Mode 3, hologram: say my answer
@@ -233,7 +234,7 @@ try {
   check("OpenRouter: balance + session cost shown", await waitFor("/\\$4\\.50 left · this session \\$0\\.00/.test(document.body.innerText)", 8000));
   await shot("live-openrouter");
   const oc = orSeen.calls.find((c) => c.kind === "m1");
-  check("OpenRouter request: 3 pictures + WAV, low reasoning, JSON, model fallbacks", !!oc && oc.imgs === 3 && oc.audio === 1 && oc.effort === "low" && oc.rf === "json_object" && oc.model === "google/gemini-3.8-flash" && oc.models?.length === 3, JSON.stringify(oc));
+  check("OpenRouter request: 1 grid picture + WAV, low reasoning, JSON, model fallbacks", !!oc && oc.imgs === 1 && oc.audio === 1 && oc.effort === "low" && oc.rf === "json_object" && oc.model === "google/gemini-3.8-flash" && oc.models?.length === 3, JSON.stringify(oc));
   check("no Gemini calls once OpenRouter key is set", !seen.gen.slice(-1)[0] || seen.gen.length === genBefore, "gemini calls after: " + (seen.gen.length - genBefore));
   orEmpty = true;
   await click("Check now").catch(() => {});
